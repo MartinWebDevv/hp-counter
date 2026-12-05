@@ -1,7 +1,7 @@
 import React from 'react';
 import { fonts, colors, tierColors } from '../theme';
-import { subscribeLobby } from '../services/lobbyService';
-import { doc, updateDoc, onSnapshot, getDoc } from 'firebase/firestore';
+import { claimCharacter } from '../services/lobbyService';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
 import { COMMANDER_STATS } from '../data/commanderStats';
 import { FACTION_STATS } from '../data/factionStats';
@@ -18,6 +18,7 @@ const PlayerCharacterSelect = ({ lobbyCode, myUid, onClaimCharacter, onCreateNew
   const [phase,       setPhase]       = React.useState('choose');
   const [selected,    setSelected]    = React.useState(null); // { playerId, slot }
   const [claiming,    setClaiming]    = React.useState(false);
+  const [claimError, setClaimError] = React.useState('');
   const unsubRef = React.useRef(null);
 
   // ── Subscribe to save slots in real time ───────────────────────────────────
@@ -34,50 +35,24 @@ const PlayerCharacterSelect = ({ lobbyCode, myUid, onClaimCharacter, onCreateNew
   }, [lobbyCode]);
 
   // ── Claim a character ──────────────────────────────────────────────────────
-  const handleClaim = async () => {
-    if (!selected || claiming) return;
+  const handleClaim = async playerId => {
+    if (claiming) return;
     setClaiming(true);
+    setClaimError('');
     try {
-      const ref  = doc(db, 'campaigns', lobbyCode);
-      const snap = await getDoc(ref);
-      const data = snap.exists() ? snap.data() : {};
-      const gameAlreadyStarted = data.gameStarted || false;
-
-      // Always claim the save slot and clear left flag
-      const updates = {
-        [`saveSlots.${selected.playerId}.claimedByUid`]: myUid,
-        [`saveSlots.${selected.playerId}.isLeft`]:        false,
-        [`saveSlots.${selected.playerId}.lockedInAt`]:    Date.now(),
-      };
-
-      // If game already running, patch the live player record and write a rejoin notice
-      if (gameAlreadyStarted && data.gameState?.players) {
-        const updatedPlayers = data.gameState.players.map(p =>
-          String(p.id) === String(selected.playerId)
-            ? { ...p, uid: myUid, isAbsent: false, isManual: false, isLeft: false }
-            : p
-        );
-        updates['gameState.players'] = updatedPlayers;
-
-        const noticeId = `rejoin_${myUid}_${Date.now()}`;
-        updates[`playerRejoin.${noticeId}`] = {
-          uid:        myUid,
-          playerId:   String(selected.playerId),
-          playerName: selected.slot.playerData.playerName,
-          timestamp:  Date.now(),
-        };
-      }
-
-      await updateDoc(ref, updates);
-      onClaimCharacter({ ...selected.slot.playerData, uid: myUid, id: String(selected.playerId) });
+      const character = await claimCharacter(lobbyCode, playerId, myUid);
+      await onClaimCharacter(character);
     } catch (err) {
+      setClaimError(err.message);
+      setPhase('choose');
       console.error('Claim failed:', err);
+    } finally {
       setClaiming(false);
     }
   };
 
   const slotList = Object.entries(saveSlots);
-  const availableSlots = slotList.filter(([, s]) => !s.isAbsent && !s.claimedByUid);
+  const availableSlots = slotList.filter(([, s]) => !s.isManual && !s.claimedByUid);
   const myClaimedSlot  = slotList.find(([, s]) => s.claimedByUid === myUid);
 
   // Already claimed — just show confirmation
@@ -92,7 +67,10 @@ const PlayerCharacterSelect = ({ lobbyCode, myUid, onClaimCharacter, onCreateNew
           </div>
           <CharacterCard player={p} />
           <div style={{ color: colors.textFaint, fontSize: '0.75rem', textAlign: 'center', marginTop: '1rem', padding: '0.75rem', background: 'rgba(34,197,94,0.06)', border: '1px solid rgba(34,197,94,0.2)', borderRadius: '8px' }}>
-            ⏳ Waiting for the Game Master to start...
+            {claimError && <p role="alert">{claimError}</p>}
+            <button disabled={claiming} onClick={() => handleClaim(myClaimedSlot[0])}>
+              {claiming ? 'Joining…' : 'Continue to lobby'}
+            </button>
           </div>
         </div>
       </div>
@@ -107,6 +85,7 @@ const PlayerCharacterSelect = ({ lobbyCode, myUid, onClaimCharacter, onCreateNew
           <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
             <div style={{ fontSize: '2rem', marginBottom: '0.4rem' }}>⚔️</div>
             <h2 style={heading}>JOIN SESSION</h2>
+            {claimError && <p role="alert">{claimError}</p>}
             {metadata && (
               <div style={{ color: colors.textFaint, fontSize: '0.68rem', marginTop: '0.25rem' }}>
                 Continuing from Round {metadata.currentRound}
@@ -199,7 +178,9 @@ const PlayerCharacterSelect = ({ lobbyCode, myUid, onClaimCharacter, onCreateNew
   if (phase === 'preview' && selected) {
     const p          = selected.slot.playerData;
     const cmdStats   = COMMANDER_STATS[p.commander] || {};
-    const facStats   = FACTION_STATS[p.faction] || {};
+    const faction = FACTION_STATS[p.faction] || {};
+    const factionBlocks = p.faction === 'Uncivilized' ? [['Caveman', faction.caveman], ['Dinosaur', faction.dinosaur]]
+      : [[p.faction + ' Faction', faction]];
 
     return (
       <div className="bt-page" style={page}>
@@ -222,14 +203,14 @@ const PlayerCharacterSelect = ({ lobbyCode, myUid, onClaimCharacter, onCreateNew
               { label: 'Attacks',      value: cmdStats.attacksPerHit || '—' },
               { label: 'Roll to Heal', value: cmdStats.rollToHeal ? `${cmdStats.rollToHeal}+` : '—' },
             ]} />
-            <StatBlock title={`${p.faction} Faction`} icon="🛡️" stats={[
+            {factionBlocks.map(([title, facStats]) => <StatBlock key={title} title={title} icon="🛡️" stats={[
               { label: 'Walk',         value: facStats.walk       || '—' },
               { label: 'Run',          value: facStats.run        || '—' },
               { label: 'Shoot',        value: facStats.shootRange || '—' },
               { label: 'Sp. Range',    value: facStats.specialRange ? `${facStats.specialRange}"` : '—' },
               { label: 'Attacks',      value: facStats.attacksPerHit || '—' },
               { label: 'Roll to Heal', value: facStats.rollToHeal ? `${facStats.rollToHeal}+` : '—' },
-            ]} />
+            ]} />)}
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
@@ -238,7 +219,7 @@ const PlayerCharacterSelect = ({ lobbyCode, myUid, onClaimCharacter, onCreateNew
               style={{ padding: '0.85rem', background: 'rgba(0,0,0,0.3)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '10px', color: colors.textFaint, cursor: 'pointer', fontFamily: fonts.body, fontWeight: '700', fontSize: '0.85rem' }}
             >← Back</button>
             <button
-              onClick={handleClaim}
+              onClick={() => handleClaim(selected.playerId)}
               disabled={claiming}
               style={{ padding: '0.85rem', background: 'linear-gradient(135deg, rgba(34,197,94,0.2), rgba(21,128,61,0.2))', border: '1px solid rgba(34,197,94,0.4)', borderRadius: '10px', color: '#86efac', cursor: claiming ? 'not-allowed' : 'pointer', fontFamily: fonts.body, fontWeight: '800', fontSize: '0.88rem' }}
             >

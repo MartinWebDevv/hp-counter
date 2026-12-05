@@ -1,8 +1,9 @@
 import React from 'react';
-import { colors, surfaces, fonts, btn } from '../theme';
+import { validDieRoll, unitTypeToIndex } from '../utils/unitUtils';
+import { colors, fonts } from '../theme';
 import DamageDistribution from './DamageDistribution';
 
-const NPCCalculator = ({ npcAttackData, players, npcs = [], onClose, onProceed, onUpdatePlayer = () => {}, onAddLog = () => {}, onCreateTimer = null }) => {
+const NPCCalculator = ({ npcAttackData, players, npcs = [], onClose, onProceed, onNegated, onUpdatePlayer = () => {}, onAddLog = () => {} }) => {
   const isSquad   = !!npcAttackData.isSquad;
   const members   = npcAttackData.squadMembers || [];
 
@@ -20,7 +21,7 @@ const NPCCalculator = ({ npcAttackData, players, npcs = [], onClose, onProceed, 
   const [activeDefBonus,   setActiveDefBonus]   = React.useState(0);
   const [showClosecall,    setShowClosecall]    = React.useState(false);
   const [closecallOwner,   setClosecallOwner]   = React.useState(null);
-  const [selectedTargetPlayerId, setSelectedTargetPlayerId] = React.useState(
+  const [selectedTargetPlayerId] = React.useState(
     npcAttackData.prefilledPlayerId ? String(npcAttackData.prefilledPlayerId) : ''
   );
   const [expandedPlayers, setExpandedPlayers] = React.useState({});
@@ -43,10 +44,11 @@ const NPCCalculator = ({ npcAttackData, players, npcs = [], onClose, onProceed, 
   const dieType       = attack?.dieType || 'd20';
 
   // NPC's own status-based attack debuff/buff
-  const npcSelf          = !isSquad ? npcs.find(n => n.id === npcAttackData.npcId) : null;
+  const npcSelf          = npcs.find(n => n.id === (isSquad ? currentMember?.npcId : npcAttackData.npcId));
   const npcSelfAtkDebuff = (npcSelf?.statusEffects || []).filter(ef => ef.type === 'attackDebuff').reduce((s, ef) => s + (ef.value||0), 0);
   const npcSelfAtkBuff   = (npcSelf?.statusEffects || []).filter(ef => ef.type === 'attackBuff').reduce((s, ef) => s + (ef.value||0), 0);
-  const dieMax        = dieType === 'd20' ? 20 : dieType === 'd10' ? 10 : dieType === 'd6' ? 6 : 4;
+  const dieMax = Number(dieType.slice(1));
+  const canAddRoll = validDieRoll(atkRoll, dieMax) && validDieRoll(defRoll, 20);
 
   // Build ordered interaction list from current targets
   // Each player gets: commander interaction (if targeted), then squad interaction (if any squad targeted)
@@ -78,7 +80,7 @@ const NPCCalculator = ({ npcAttackData, players, npcs = [], onClose, onProceed, 
 
   const squadRunningTotal  = memberRolls.reduce((sum, mr) => sum + mr.reduce((s, r) => s + r.dmg, 0), 0);
   const currentMemberTotal = currentMemberRolls.reduce((s, r) => s + r.dmg, 0);
-  const interactionTotal   = [...interactionRolls, currentInteractionRolls].flat().reduce((s, r) => s + r.dmg, 0);
+  const interactionTotal   = interactionRolls.flat().reduce((s, r) => s + r.dmg, 0);
   const displayTotal       = isInteractionMode ? interactionTotal : (isSquad ? (squadRunningTotal + currentMemberTotal) : totalDamage);
 
   const addRoll = () => {
@@ -86,16 +88,15 @@ const NPCCalculator = ({ npcAttackData, players, npcs = [], onClose, onProceed, 
     const def = parseInt(defRoll) || 0;
     const finalAtk = atk + attackBonus + activeAtkBonus + npcSelfAtkBuff - npcSelfAtkDebuff;
 
-    // Auto-apply defenseBuff status effect from targeted player's commander
-    // Reads from the first targeted player — consumed after first roll (duration: 1)
-    const firstTargetPlayerId = targets.length > 0 ? targets[0].playerId : null;
-    const firstTargetPlayer = firstTargetPlayerId ? players.find(p => String(p.id) === String(firstTargetPlayerId)) : null;
-    const targetDefBuffVal = (firstTargetPlayer?.commanderStats?.statusEffects || [])
-      .filter(ef => ef.type === 'defenseBuff')
-      .reduce((s, ef) => s + (ef.value || 0), 0);
-
-    const finalDef = def + activeDefBonus + targetDefBuffVal;
-    const dmg = Math.max(0, finalAtk - finalDef);
+    const target = currentInteraction?.targets[0] ?? targets[0];
+    const defender = players.find(p => String(p.id) === String(target?.playerId));
+    const unit = target?.unitType === 'commander' ? defender?.commanderStats
+      : target && defender?.subUnits?.[unitTypeToIndex(target.unitType)];
+    const effects = unit?.statusEffects || [];
+    const defenseModifier = effects.reduce((sum, effect) => sum +
+      (effect.type === 'defenseBuff' ? effect.value : effect.type === 'defenseDebuff' ? -effect.value : 0), 0);
+    const finalDef = def + activeDefBonus + defenseModifier;
+    const dmg = Math.max(0, finalAtk - finalDef) * (effects.some(e => e.type === 'marked') ? 2 : 1);
     const roll = { atk, bonus: attackBonus + activeAtkBonus, atkDebuff: npcSelfAtkDebuff, atkBuff: npcSelfAtkBuff, finalAtk, def: finalDef, dmg };
     if (isInteractionMode) {
       setInteractionRolls(prev => {
@@ -113,17 +114,6 @@ const NPCCalculator = ({ npcAttackData, players, npcs = [], onClose, onProceed, 
     setAtkRoll(''); setDefRoll('');
     setActiveAtkBonus(0); setActiveDefBonus(0);
 
-    // Consume defenseBuff status effect after it's been applied to this roll
-    if (targetDefBuffVal > 0 && firstTargetPlayer) {
-      const newEffects = (firstTargetPlayer.commanderStats.statusEffects || []).reduce((acc, ef) => {
-        if (ef.type !== 'defenseBuff') { acc.push(ef); return acc; }
-        const newDur = (ef.duration || 1) - 1;
-        if (newDur > 0) acc.push({ ...ef, duration: newDur });
-        return acc;
-      }, []);
-      onUpdatePlayer(firstTargetPlayer.id, { commanderStats: { ...firstTargetPlayer.commanderStats, statusEffects: newEffects } });
-      onAddLog(`🛡️↑ ${firstTargetPlayer.playerName}'s +${targetDefBuffVal} defense buff consumed`, 'combat');
-    }
   };
 
   const advanceToNextInteraction = () => {
@@ -264,6 +254,7 @@ const NPCCalculator = ({ npcAttackData, players, npcs = [], onClose, onProceed, 
     const owner = consumeFromInventory(item);
     if (!owner) return;
     setClosecallOwner(owner);
+    onNegated?.();
     setShowClosecall(true);
   };
 
@@ -524,7 +515,7 @@ const NPCCalculator = ({ npcAttackData, players, npcs = [], onClose, onProceed, 
                 </div>
               );
             })()}
-            <button onClick={addRoll} disabled={!atkRoll || !defRoll} style={{ width: '100%', padding: '0.75rem', background: (atkRoll && defRoll) ? 'linear-gradient(135deg,#7c3aed,#6d28d9)' : 'rgba(0,0,0,0.3)', color: (atkRoll && defRoll) ? '#e9d5ff' : colors.textDisabled, border: `2px solid ${(atkRoll && defRoll) ? '#a78bfa' : '#1f2937'}`, borderRadius: '8px', cursor: (atkRoll && defRoll) ? 'pointer' : 'not-allowed', fontFamily: '"Cinzel",Georgia,serif', fontWeight: '900', fontSize: '0.9rem', letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+            <button onClick={addRoll} disabled={!canAddRoll} style={{ width: '100%', padding: '0.75rem', background: canAddRoll ? 'linear-gradient(135deg,#7c3aed,#6d28d9)' : 'rgba(0,0,0,0.3)', color: canAddRoll ? '#e9d5ff' : colors.textDisabled, border: `2px solid ${canAddRoll ? '#a78bfa' : '#1f2937'}`, borderRadius: '8px', cursor: canAddRoll ? 'pointer' : 'not-allowed', fontFamily: '"Cinzel",Georgia,serif', fontWeight: '900', fontSize: '0.9rem', letterSpacing: '0.05em', textTransform: 'uppercase' }}>
               + Add Roll
             </button>
           </div>

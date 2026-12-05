@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   colors, surfaces, borders, fonts, text, btn, hpBarColor,
-  insetSection, pill, tierColors,
+  insetSection, pill,
 } from '../theme';
 
 const NPCCard = ({
@@ -18,9 +18,6 @@ const NPCCard = ({
   onOpenNPCAttack,
   onSpawnAttack,
   onIncrementAttack,
-  players = [],
-  onDropLoot,
-  getTimersForNPC = () => [],
   onUpdateNPC = () => {},
   onDuplicate = () => {},
 }) => {
@@ -387,7 +384,7 @@ const NPCCard = ({
                         };
                         const meta = EFFECT_META[ef.type];
                         if (!meta) return null;
-                        const isDoT    = ef.type === 'poison' || ef.type === 'burn';
+
                         const isStun   = ef.type === 'stun';
                         const valLine  = !isStun && ef.value ? `-${ef.value}hp/rd` : null;
                         const durLine  = ef.permanent ? 'perm' : ef.duration ? `${ef.duration}rds` : null;

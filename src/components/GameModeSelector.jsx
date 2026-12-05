@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { colors, surfaces, borders, fonts, btn, tierColors, inputStyle as themeInput } from '../theme';
+import { colors, surfaces, borders, fonts } from '../theme';
 import { GAME_MODES, validateCustomMode } from '../data/gameModes';
 
 const GameModeSelector = ({ currentMode, onModeChange, onClose }) => {

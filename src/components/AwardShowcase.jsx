@@ -8,7 +8,7 @@ const AwardShowcase = ({ showcase, onPrev, onNext, onFinish }) => {
     if (award.isManual)                          return award.label;
     if (award.categoryId==='itemsObtained')      return `${award.value} items obtained`;
     if (award.categoryId==='leastDeaths')        return `only ${award.value} revives used`;
-    if (award.categoryId==='immortal')           return 'not a single death all session';
+    if (award.categoryId==='immortal')           return 'used no revives this session';
     if (award.categoryId==='leastDamageTaken')   return `only ${award.value} damage taken`;
     if (award.categoryId==='finalBossKill')      return 'delivered the killing blow';
     if (award.categoryId==='firstBlood')         return 'drew first blood this session';

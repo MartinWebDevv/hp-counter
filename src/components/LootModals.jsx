@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { getSlotCount, getHeldCount, unitIsFull } from './lootUtils';
-import { colors, surfaces, borders, fonts, btn, tierColors } from '../theme';
+import { getSlotCount, getHeldCount, unitIsFull, usesItemSlot } from './lootUtils';
+import { colors, surfaces, fonts, btn, tierColors } from '../theme';
 
 const labelStyle = {
   color: colors.textMuted, fontSize: '0.68rem', fontWeight: '800',
@@ -56,11 +56,11 @@ const hpBar = (hp, maxHp, isDead) => (
 
 export const NpcLootModal = ({ npc, player: initPlayer, players, onConfirm, onClose }) => {
   const lootTable = npc.lootTable || [];
-  const [selectedPlayerId, setSelectedPlayerId] = useState(initPlayer?.id ? String(initPlayer.id) : '');
+  const [selectedPlayerId, setSelectedPlayerId] = useState(initPlayer?.id != null ? String(initPlayer.id) : '');
   const [expandedItem, setExpandedItem] = useState(null);
   const [assignments, setAssignments] = useState(() => lootTable.map(() => null));
 
-  const player = initPlayer || (players || []).find(p => p.id === selectedPlayerId);
+  const player = (players || []).find(p => String(p.id) === String(initPlayer?.id ?? selectedPlayerId)) || initPlayer;
   const allAssigned = assignments.every(a => a !== null);
   const isSkipped  = (a) => a === 'skip';
   const getUnitType = (a) => (typeof a === 'object' && a !== null) ? a.unitType : a;
@@ -70,7 +70,7 @@ export const NpcLootModal = ({ npc, player: initPlayer, players, onConfirm, onCl
     const result = lootTable
       .map((item, i) => ({ ...item, heldBy: getUnitType(assignments[i]), droppedItemId: getDroppedId(assignments[i]) }))
       .filter((_, i) => assignments[i] !== 'skip');
-    onConfirm(result);
+    onConfirm(result, player);
   };
 
   // Count how many non-quest items are being assigned to each unit in this modal session
@@ -79,7 +79,7 @@ export const NpcLootModal = ({ npc, player: initPlayer, players, onConfirm, onCl
     currentAssignments.forEach((a, idx) => {
       if (!a || idx === excludeIndex) return;
       const ut = typeof a === 'object' ? a.unitType : a;
-      if (!lootTable[idx]?.isQuestItem && lootTable[idx]?.effect?.type !== 'key') counts[ut] = (counts[ut] || 0) + 1;
+      if (usesItemSlot(lootTable[idx]) && getDroppedId(a) == null && !isSkipped(a)) counts[ut] = (counts[ut] || 0) + 1;
     });
     return counts;
   };
@@ -104,7 +104,7 @@ export const NpcLootModal = ({ npc, player: initPlayer, players, onConfirm, onCl
       return;
     }
     setSwapPickerOpen(null);
-    setAssignments(prev => { const next = [...prev]; next[itemIndex] = { unitType, droppedItemId: droppedItemId || null }; return next; });
+    setAssignments(prev => { const next = [...prev]; next[itemIndex] = { unitType, droppedItemId: droppedItemId ?? null }; return next; });
     setExpandedItem(null);
   };
 
@@ -168,10 +168,10 @@ export const NpcLootModal = ({ npc, player: initPlayer, players, onConfirm, onCl
                     <button onClick={() => { setAssignments(prev => { const n=[...prev]; n[i]='skip'; return n; }); setExpandedItem(null); }} style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.35)', borderRadius: '5px', color: '#fca5a5', fontSize: '0.62rem', fontWeight: '800', cursor: 'pointer', padding: '0.15rem 0.55rem', fontFamily: fonts.body }}>⊘ Skip Item</button>
                   </div>
                   {units.map(u => {
-                    const full = isUnitFullWithPending(u.unitType, i, item.isQuestItem);
-                    const disabled = u.isDead;
+                    const full = isUnitFullWithPending(u.unitType, i, item.isQuestItem, item.effect?.type === 'key');
                     const isSwap = full && !u.isDead;
-                    const heldItems = isSwap ? (player.inventory || []).filter(it => it.heldBy === u.unitType && !it.isQuestItem) : [];
+                    const heldItems = isSwap ? (player.inventory || []).filter(it => it.heldBy === u.unitType && usesItemSlot(it) && !assignments.some((a, index) => index !== i && getDroppedId(a) === it.id)) : [];
+                    const disabled = u.isDead || (isSwap && !heldItems.length);
                     const swapKey = `${i}-${u.unitType}`;
                     const isPickerOpen = swapPickerOpen === swapKey;
                     return (
@@ -187,7 +187,8 @@ export const NpcLootModal = ({ npc, player: initPlayer, players, onConfirm, onCl
                         }}>
                           <span style={{ color: disabled ? colors.textFaint : isSwap ? '#f97316' : colors.textSecondary, fontWeight: '800', fontSize: '0.8rem', flex: 1 }}>{u.label}</span>
                           {hpBar(u.hp, u.maxHp, u.isDead)}
-                          {isSwap && <span style={{ color: '#f97316', fontSize: '0.58rem', fontWeight: '800' }}>↕ SWAP {isPickerOpen ? '▲' : '▼'}</span>}
+                          {isSwap && !disabled && <span style={{ color: '#f97316', fontSize: '0.58rem', fontWeight: '800' }}>↕ SWAP {isPickerOpen ? '▲' : '▼'}</span>}
+                          {isSwap && disabled && <span>Full</span>}
                           {u.isDead && <span style={{ color: colors.textFaint, fontSize: '0.58rem', fontWeight: '800' }}>DEAD</span>}
                         </div>
                         {isPickerOpen && heldItems.length > 0 && (
@@ -250,9 +251,9 @@ export const StealLootModal = ({ attackerPlayer, attackerUnitType, victimPlayer,
   const toggleItem = (itemId, item) => {
     setSelections(prev => {
       const current = prev[itemId];
-      if (item.isQuestItem) return { ...prev, [itemId]: current === 'take' ? 'drop' : 'take' };
+      if (!usesItemSlot(item)) return { ...prev, [itemId]: current === 'take' ? 'drop' : 'take' };
       if (current === 'take') return { ...prev, [itemId]: 'drop' };
-      const nonQuestTaken = victimItems.filter(it => !it.isQuestItem && prev[it.id] === 'take').length;
+      const nonQuestTaken = victimItems.filter(it => usesItemSlot(it) && prev[it.id] === 'take').length;
       if (nonQuestTaken >= availableSlots) return prev;
       return { ...prev, [itemId]: 'take' };
     });
@@ -296,7 +297,7 @@ export const StealLootModal = ({ attackerPlayer, attackerUnitType, victimPlayer,
           const tier = item.isQuestItem ? 'Quest' : (item.tier || 'Common');
           const c = TIERS[tier] || tierColors.Common;
           const sel = selections[item.id];
-          const canTake = item.isQuestItem || (attackerHeld + victimItems.filter(it => !it.isQuestItem && selections[it.id] === 'take').length < attackerSlots);
+          const canTake = !usesItemSlot(item) || (attackerHeld + victimItems.filter(it => usesItemSlot(it) && selections[it.id] === 'take').length < attackerSlots);
 
           return (
             <div key={item.id} style={{ marginBottom: '0.5rem' }}>

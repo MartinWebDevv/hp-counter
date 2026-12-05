@@ -1,7 +1,7 @@
 import React from 'react';
-import { colors, surfaces, borders, fonts, btn, tierColors } from '../theme';
+import { colors, surfaces, borders, fonts } from '../theme';
 import NPCCard from './NPCCard';
-import NPCCreator from './NPCCreator';
+const NPCCreator = React.lazy(() => import('./NPCCreator'));
 
 
 
@@ -43,7 +43,6 @@ const DMPanel = ({
   getTimersForNPC = () => [],
   onUpdateNPC = () => {},
   onDuplicateNPC = () => {},
-  currentRound = 1,
 }) => {
   const editingNPC = editingNPCId ? getNPCById(editingNPCId) : null;
   const [isMobile, setIsMobile] = React.useState(
@@ -79,7 +78,6 @@ const DMPanel = ({
         return next;
       }
       // Default to first attack
-      const npc = getNPCById(npcId);
       return { ...prev, [npcId]: 0 };
     });
   };
@@ -320,14 +318,16 @@ const DMPanel = ({
 
       {/* NPC Creator Modal */}
       {showNPCCreator && (
-        <NPCCreator
-          initialNPC={editingNPC || blankNPC()}
-          onSave={saveNPC}
-          onClose={closeCreator}
-          blankAttack={blankAttack}
-          blankPhase={blankPhase}
-          lootPool={lootPool}
-        />
+        <React.Suspense fallback={<p role="status">Loading NPC editor…</p>}>
+          <NPCCreator
+            initialNPC={editingNPC || blankNPC()}
+            onSave={saveNPC}
+            onClose={closeCreator}
+            blankAttack={blankAttack}
+            blankPhase={blankPhase}
+            lootPool={lootPool}
+          />
+        </React.Suspense>
       )}
     </div>
   );

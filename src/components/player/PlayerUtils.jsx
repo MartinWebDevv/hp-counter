@@ -1,5 +1,5 @@
 import React from 'react';
-import { colors, surfaces, fonts, btn, text } from '../../theme';
+import { colors, fonts } from '../../theme';
 import { writePendingRequest } from '../../services/gameStateService';
 import { COMMANDER_STATS } from '../../data/commanderStats';
 import { FACTION_STATS } from '../../data/factionStats';

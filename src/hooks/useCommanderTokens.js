@@ -1,3 +1,4 @@
+import { useCampaignStorage } from '../utils/campaignStorage';
 import { useState, useEffect } from 'react';
 import { generateId } from '../utils/idUtils';
 
@@ -14,24 +15,25 @@ const STORAGE_KEY = 'bt_commanderTokens';
  *  5. If commander has no revives on death → immediately 'unclaimed', no cooldown
  */
 export const useCommanderTokens = (addLog) => {
+  const storage = useCampaignStorage();
   const [tokens, setTokens] = useState(() => {
-    try { const s = localStorage.getItem(STORAGE_KEY); return s ? JSON.parse(s) : []; }
+    try { const s = storage.getItem(STORAGE_KEY); return s ? JSON.parse(s) : []; }
     catch { return []; }
   });
 
   const [tokenNotifications, setTokenNotifications] = useState([]);
   const [tokensEnabled, setTokensEnabled] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('bt_tokensEnabled') || 'false'); }
+    try { return JSON.parse(storage.getItem('bt_tokensEnabled') || 'false'); }
     catch { return false; }
   });
 
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(tokens)); } catch {}
-  }, [tokens]);
+    try { storage.setItem(STORAGE_KEY, JSON.stringify(tokens)); } catch (err) { console.warn('Could not persist this change:', err); }
+  }, [storage, tokens]);
 
   useEffect(() => {
-    try { localStorage.setItem('bt_tokensEnabled', JSON.stringify(tokensEnabled)); } catch {}
-  }, [tokensEnabled]);
+    try { storage.setItem('bt_tokensEnabled', JSON.stringify(tokensEnabled)); } catch (err) { console.warn('Could not persist this change:', err); }
+  }, [storage, tokensEnabled]);
 
   // Auto-dismiss notifications after 4s
   useEffect(() => {
@@ -147,11 +149,11 @@ export const useCommanderTokens = (addLog) => {
 
   const resetAllTokens = () => {
     setTokens([]);
-    try { localStorage.removeItem(STORAGE_KEY); } catch {}
+    try { storage.removeItem(STORAGE_KEY); } catch (err) { console.warn('Could not persist this change:', err); }
   };
 
   return {
-    tokens,
+    tokens, setTokens,
     tokenNotifications,
     tokensEnabled,
     setTokensEnabled,

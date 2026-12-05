@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
+import { useCampaignStorage } from '../utils/campaignStorage';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { generateId } from '../utils/idUtils';
 
 const NPC_STORAGE_KEY = 'bt_npcs';
@@ -8,20 +9,27 @@ const NPC_STORAGE_KEY = 'bt_npcs';
  * Manages all NPC state for Campaign mode.
  */
 export const useNPCState = (addLog, onNPCKilled) => {
-  const [npcs,           setNpcs]           = useState(() => {
+  const storage = useCampaignStorage();
+  const [npcs, renderNpcs] = useState(() => {
     try {
-      const saved = localStorage.getItem(NPC_STORAGE_KEY);
+      const saved = storage.getItem(NPC_STORAGE_KEY);
       return saved ? JSON.parse(saved) : [];
     } catch { return []; }
   });
+  const latest = useRef(npcs);
+  const setNpcs = useCallback(change => {
+    const next = typeof change === 'function' ? change(latest.current) : change;
+    latest.current = next;
+    renderNpcs(next);
+  }, []);
   const [showNPCCreator, setShowNPCCreator] = useState(false);
   const [editingNPCId,   setEditingNPCId]   = useState(null);
   const onEvolveRef = useRef(null);
 
   useEffect(() => {
-    try { localStorage.setItem(NPC_STORAGE_KEY, JSON.stringify(npcs)); }
+    try { storage.setItem(NPC_STORAGE_KEY, JSON.stringify(npcs)); }
     catch (e) { console.error('Error saving NPCs:', e); }
-  }, [npcs]);
+  }, [storage, npcs]);
 
   // ── Blank constructors ────────────────────────────────────────────────────
 
@@ -157,39 +165,22 @@ export const useNPCState = (addLog, onNPCKilled) => {
 
   // ── HP & Damage ───────────────────────────────────────────────────────────
 
-  const applyDamageToNPC = (npcId, damageAmount, killerName = null, killerUnit = null) => {
-    setNpcs(prev => prev.map(n => {
-      if (n.id !== npcId) return n;
-
-      const newHP  = Math.max(0, n.hp - damageAmount);
-      let updated  = { ...n, hp: newHP };
-
-      addLog(`💥 "${n.name}" took ${damageAmount} damage. HP: ${newHP}/${n.maxHp}`);
-
-      if (n.hasPhases && n.phases.length > 0) {
-        updated = checkPhaseTransition(updated);
-      }
-
-      if (newHP === 0 && !updated.phaseJustTriggered) {
-        updated = { ...updated, isDead: true, active: false };
-        const killLine = killerName
-          ? `💀 ${killerName}'s ${killerUnit} killed ${n.name}. Damage dealt: ${damageAmount}hp.`
-          : `💀 ${n.name} has been defeated!`;
-        addLog(killLine);
-
-        if (onNPCKilled) {
-          const hasWeighted  = n.lootMode === 'weighted' && (n.lootItemCount || 1) > 0;
-          const hasPreloaded = (n.lootTable || []).length > 0;
-          if (hasWeighted || hasPreloaded || n.isFinalBoss) {
-            setTimeout(() => onNPCKilled({ ...updated, lootTable: n.lootTable }), 50);
-          }
-        }
-      }
-
-      // FIXED: use spread to omit phaseJustTriggered rather than `delete` (mutation anti-pattern)
-      const { phaseJustTriggered: _, ...cleaned } = updated;
-      return cleaned;
-    }));
+  const applyDamageToNPC = (npcId, amount, killerName = null, killerUnit = null, sourceId = null, effectType = null) => {
+    const n = latest.current.find(npc => npc.id === npcId);
+    if (!n || n.isDead || n.hp <= 0 || !(amount > 0)) return 0;
+    const damage = Math.min(n.hp, amount);
+    let updated = { ...n, hp: n.hp - damage };
+    addLog(`💥 "${n.name}" took ${damage}hp${effectType ? ' ' + effectType : ''} damage. HP: ${updated.hp}/${n.maxHp}`, 'combat');
+    if (updated.hasPhases) updated = checkPhaseTransition(updated);
+    if (updated.hasEvolutions) updated = checkEvolutionTransition(updated, onEvolveRef.current);
+    if (updated.hp === 0) {
+      updated = { ...updated, isDead: true, active: false };
+      addLog(killerName ? `💀 ${killerName}'s ${killerUnit} killed ${n.name}.` : `💀 ${n.name} has been defeated!`, 'combat');
+    }
+    const { phaseJustTriggered: _, ...cleaned } = updated;
+    setNpcs(prev => prev.map(npc => npc.id === npcId ? cleaned : npc));
+    if (cleaned.isDead) onNPCKilled?.(cleaned, sourceId);
+    return damage;
   };
 
   const setNPCHP = (npcId, newHP) => {
@@ -212,7 +203,7 @@ export const useNPCState = (addLog, onNPCKilled) => {
   const checkPhaseTransition = (npc) => {
     if (!npc.hasPhases || !npc.phases.length) return npc;
 
-    const nextPhaseIdx = npc.currentPhase;
+    const nextPhaseIdx = npc.currentPhase ?? 0;
     if (nextPhaseIdx >= npc.phases.length) return npc;
 
     const nextPhase = npc.phases[nextPhaseIdx];
@@ -311,12 +302,7 @@ export const useNPCState = (addLog, onNPCKilled) => {
     const nextEvo = npc.evolutions.find(e => !e.triggered && (e.triggerType || 'hp') === 'hp');
     if (!nextEvo || npc.hp > nextEvo.triggerHP) return npc;
 
-    const updated = applyEvolution(npc, nextEvo, onEvolve);
-    // Clear transient flag after a tick so it doesn't persist in Firestore
-    setTimeout(() => {
-      setNpcs(prev => prev.map(n => n.evolutionJustTriggered ? { ...n, evolutionJustTriggered: false } : n));
-    }, 0);
-    return { ...updated, evolutionJustTriggered: true };
+    return applyEvolution(npc, nextEvo, onEvolve);
   };
 
   const triggerNextEvolution = (npcId, onEvolve = null) => {
@@ -339,6 +325,8 @@ export const useNPCState = (addLog, onNPCKilled) => {
       active:             false,
       currentPhase:       0,       // FIXED: was `currentPhaseIndex` (wrong field)
       phaseJustTriggered: false,
+      statusEffects: [],
+      evolutions: (n.evolutions || []).map(e => ({ ...e, triggered: false })),
       attackCount:        0,
     })));
   };
@@ -347,7 +335,7 @@ export const useNPCState = (addLog, onNPCKilled) => {
   const activeNPCs   = npcs.filter(n =>  n.active && !n.isDead);
   const inactiveNPCs = npcs.filter(n => !n.active && !n.isDead);
   const deadNPCs     = npcs.filter(n =>  n.isDead);
-  const getNPCById   = (id) => npcs.find(n => n.id === id);
+  const getNPCById   = (id) => latest.current.find(n => n.id === id);
 
   return {
     npcs, setNpcs,

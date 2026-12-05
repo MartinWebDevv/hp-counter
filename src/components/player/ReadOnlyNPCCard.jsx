@@ -1,5 +1,5 @@
 import React from 'react';
-import { colors, surfaces, fonts, btn, hpBarColor } from '../../theme';
+import { colors, fonts, hpBarColor } from '../../theme';
 
 const ReadOnlyNPCCard = ({ npc, onShowMoveset }) => {
   const pct    = npc.maxHp > 0 ? (npc.hp / npc.maxHp) * 100 : 0;
@@ -197,24 +197,6 @@ const EmptyState = ({ icon, text: msg }) => (
   </div>
 );
 
-const navBtn = (disabled) => ({
-  width: '40px', height: '40px', borderRadius: '8px',
-  background: disabled ? 'rgba(0,0,0,0.1)' : 'rgba(0,0,0,0.4)',
-  border: `1px solid ${disabled ? 'rgba(255,255,255,0.04)' : 'rgba(255,255,255,0.12)'}`,
-  color: disabled ? colors.textFaint : colors.textPrimary,
-  cursor: disabled ? 'not-allowed' : 'pointer',
-  fontFamily: fonts.body, fontWeight: '900', fontSize: '1rem',
-  display: 'flex', alignItems: 'center', justifyContent: 'center',
-  flexShrink: 0,
-});
-
-const centeredPage = {
-  minHeight: '100svh',
-  background: 'linear-gradient(145deg,#0a0505,#100808)',
-  display: 'flex', flexDirection: 'column',
-  alignItems: 'center', justifyContent: 'center',
-};
-
 // Inject turnPulse animation once
 if (typeof document !== 'undefined' && !document.getElementById('turnPulseStyle')) {
   const style = document.createElement('style');
@@ -380,4 +362,4 @@ if (typeof document !== 'undefined' && !document.getElementById('pvMobileStyle')
   document.head.appendChild(style);
 }
 
-export { ReadOnlyNPCCard, NPCMovesetModal, EmptyState, navBtn, centeredPage };
+export { ReadOnlyNPCCard, NPCMovesetModal, EmptyState };

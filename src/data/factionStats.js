@@ -29,11 +29,11 @@ export const FACTION_STATS = {
   'Uncivilized': {
     caveman: {
       walk: '6"', run: '12"', shootRange: '8"',
-      attacksPerHit: 1, rollToHeal: 5, specialRange: 6,
+      attacksPerHit: 2, rollToHeal: 5, specialRange: 6,
     },
     dinosaur: {
       walk: '8"', run: '16"', shootRange: '8"',
-      attacksPerHit: 1, rollToHeal: 5, specialRange: 6,
+      attacksPerHit: 2, rollToHeal: 5, specialRange: 6,
     },
   },
 };

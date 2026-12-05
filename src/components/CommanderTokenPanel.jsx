@@ -1,5 +1,5 @@
 import React from 'react';
-import { colors, surfaces, borders, fonts, btn, pill } from '../theme';
+import { colors, borders, fonts, btn, pill } from '../theme';
 
 const CommanderTokenPanel = ({
   tokens = [], players = [],

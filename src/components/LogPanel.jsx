@@ -20,7 +20,7 @@ const categoryBorder = {
 const LogPanel = ({ battleLog = [], onClearLog }) => {
   const [showLog,    setShowLog]    = useState(false);
   const [activeFilter, setFilter]  = useState('all');
-  const logEndRef = useRef(null);
+
   const scrollRef = useRef(null);
 
   const handleFilterChange = (id) => {

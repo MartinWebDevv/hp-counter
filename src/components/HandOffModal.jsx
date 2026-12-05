@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { colors, surfaces, borders, fonts, btn, tierColors, inputStyle as themeInput } from '../theme';
-import { unitIsFull, getHeldCount } from './lootUtils';
+import { colors, surfaces, borders, fonts } from '../theme';
+import { unitIsFull, usesItemSlot } from './lootUtils';
 
 
 
@@ -48,11 +48,11 @@ const HandOffModal = ({ sourcePlayer, sourceUnitType, item, players, onConfirm, 
 
   // Get items held by target unit (for trade selection)
   const targetUnitItems = targetPlayer && selectedUnitType
-    ? (targetPlayer.inventory || []).filter(it => it.heldBy === selectedUnitType && !it.isQuestItem)
+    ? (targetPlayer.inventory || []).filter(it => it.heldBy === selectedUnitType && usesItemSlot(it))
     : [];
 
   const targetIsFull = targetPlayer && selectedUnitType
-    ? unitIsFull(targetPlayer, selectedUnitType)
+    ? usesItemSlot(item) && unitIsFull(targetPlayer, selectedUnitType)
     : false;
 
   const canTrade = targetUnitItems.length > 0;
@@ -107,7 +107,7 @@ const HandOffModal = ({ sourcePlayer, sourceUnitType, item, players, onConfirm, 
             <label style={labelStyle}>Receiving Unit</label>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
               {getAllUnits(targetPlayer).map(u => {
-                const isFull = !item.isQuestItem && item.effect?.type !== 'key' && unitIsFull(targetPlayer, u.unitType);
+                const isFull = usesItemSlot(item) && unitIsFull(targetPlayer, u.unitType);
                 const selected = selectedUnitType === u.unitType;
                 const isSelf = targetPlayer.id === sourcePlayer.id && u.unitType === sourceUnitType;
                 return (

@@ -1,5 +1,7 @@
+import { useCampaignStorage } from '../utils/campaignStorage';
+import { totalVictoryPoints } from '../utils/statsUtils';
 import React, { useState } from 'react';
-import { colors, surfaces, borders, fonts, btn, pill, inputStyle } from '../theme';
+import { colors, borders, fonts, btn, pill, inputStyle } from '../theme';
 
 const themedInput = { ...inputStyle, width: '100%', fontSize: '0.8rem' };
 
@@ -12,7 +14,8 @@ const CATS = [
   { id: 'finalBossKill', label: 'Final Boss Kill',     icon: '👑', pts: 2 },
 ];
 
-const VictoryPanel = ({ players, vpStats, onAwardPoints, onDeleteSession, onUpdateVpStats, onClearTrackers, isMobile = false }) => {
+const Scoreboard = ({ players, vpStats, onAwardPoints, onDeleteSession, onUpdateVpStats, onClearTrackers, isMobile = false }) => {
+  const storage = useCampaignStorage();
   const [manualAward, setManualAward] = useState({ playerId: '', points: 1, reason: '', categoryId: 'finalBossKill' });
   const [showManual, setShowManual] = useState(false);
   const [showDeleteSession, setShowDeleteSession] = useState(false);
@@ -25,20 +28,7 @@ const VictoryPanel = ({ players, vpStats, onAwardPoints, onDeleteSession, onUpda
   const [displayVP, setDisplayVP] = useState({});
   const animatedRef = React.useRef(false);
 
-  if (!players || players.length === 0) {
-    return (
-      <div style={{ textAlign: 'center', padding: '4rem 2rem', color: colors.textFaint }}>
-        <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>🏆</div>
-        <div style={{ fontWeight: '700', color: colors.textMuted }}>No players yet</div>
-      </div>
-    );
-  }
-
-  const getTotalVP = (player) => {
-    const stats = vpStats[player.id] || {};
-    return (stats.sessionAwards || []).reduce((s, a) => s + (a.pts || 0), 0)
-         + (stats.manualAwards  || []).reduce((s, a) => s + (a.points || 0), 0);
-  };
+  const getTotalVP = player => totalVictoryPoints(vpStats[player.id]);
 
   const getLiveStats = (player) => {
     const s = vpStats[player.id] || {};
@@ -60,7 +50,7 @@ const VictoryPanel = ({ players, vpStats, onAwardPoints, onDeleteSession, onUpda
     animatedRef.current = true;
     const targets = {};
     players.forEach(p => { targets[p.id] = getTotalVP(p); });
-    const maxVP = Math.max(...Object.values(targets), 1);
+
     const duration = 900;
     const steps = 30;
     const interval = duration / steps;
@@ -207,7 +197,7 @@ const VictoryPanel = ({ players, vpStats, onAwardPoints, onDeleteSession, onUpda
                         const playerStats = prev[player.id] || {};
                         const updated = { ...playerStats, sessionAwards: (playerStats.sessionAwards || []).filter((_, idx) => idx !== i) };
                         const next = { ...prev, [player.id]: updated };
-                        try { localStorage.setItem('bt_vpStats', JSON.stringify(next)); } catch {}
+                        try { storage.setItem('bt_vpStats', JSON.stringify(next)); } catch (err) { console.warn('Could not persist this change:', err); }
                         return next;
                       });
                     }}
@@ -223,7 +213,7 @@ const VictoryPanel = ({ players, vpStats, onAwardPoints, onDeleteSession, onUpda
                         const playerStats = prev[player.id] || {};
                         const updated = { ...playerStats, manualAwards: (playerStats.manualAwards || []).filter((_, idx) => idx !== i) };
                         const next = { ...prev, [player.id]: updated };
-                        try { localStorage.setItem('bt_vpStats', JSON.stringify(next)); } catch {}
+                        try { storage.setItem('bt_vpStats', JSON.stringify(next)); } catch (err) { console.warn('Could not persist this change:', err); }
                         return next;
                       });
                     }}
@@ -459,7 +449,7 @@ const VictoryPanel = ({ players, vpStats, onAwardPoints, onDeleteSession, onUpda
                     const playerStats = prev[pid] || {};
                     const newAward = { label: cat.label, icon: cat.icon, pts: cat.pts, sessionName: 'Manual', categoryId: cat.id, awardedAt: new Date().toISOString() };
                     const next = { ...prev, [pid]: { ...playerStats, sessionAwards: [...(playerStats.sessionAwards || []), newAward] } };
-                    try { localStorage.setItem('bt_vpStats', JSON.stringify(next)); } catch {}
+                    try { storage.setItem('bt_vpStats', JSON.stringify(next)); } catch (err) { console.warn('Could not persist this change:', err); }
                     return next;
                   });
                   setAddBubbleModal(null);
@@ -496,4 +486,16 @@ const _ceremonyStyle = typeof document !== 'undefined' && (() => {
   document.head.appendChild(s);
 })();
 
-export default VictoryPanel;
+export default function VictoryPanel(props) {
+  const { players } = props;
+  if (!players || players.length === 0) {
+    return (
+      <div style={{ textAlign: 'center', padding: '4rem 2rem', color: colors.textFaint }}>
+        <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>🏆</div>
+        <div style={{ fontWeight: '700', color: colors.textMuted }}>No players yet</div>
+      </div>
+    );
+  }
+
+  return <Scoreboard {...props} />;
+}

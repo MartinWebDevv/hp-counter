@@ -1,5 +1,5 @@
 import React from 'react';
-import { colors, surfaces, fonts, btn } from '../theme';
+import { colors, fonts } from '../theme';
 
 const SpawnModal = ({ attack, parentName, presets, hasPresets, onSpawn, onClose }) => {
 

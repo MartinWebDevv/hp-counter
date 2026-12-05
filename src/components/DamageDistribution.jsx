@@ -1,7 +1,9 @@
 import React from "react";
-import { getUnitName, getUnitStats } from "../utils/statsUtils";
+import { getUnitStats } from "../utils/statsUtils";
 
-const DamageDistribution = ({
+const EMPTY_TARGETS = [];
+
+const DistributionForm = ({
   calculatorData,
   players,
   npcs = [],
@@ -10,7 +12,6 @@ const DamageDistribution = ({
   onApply,
   onClose,
 }) => {
-  if (!calculatorData) return null;
 
   const gold = "#c9a961";
 
@@ -45,13 +46,13 @@ const DamageDistribution = ({
   const totalDistributed = Object.values(damageDistribution).reduce((sum, v) => sum + v, 0);
   const remaining = totalDamage - totalDistributed;
 
-  const targets = calculatorData.targetSquadMembers || [];
+  const targets = calculatorData.targetSquadMembers || EMPTY_TARGETS;
   const perPlayerDamage = calculatorData.perPlayerDamage || null; // set in split NPC attack mode
 
   // ── Per-player pool helpers (split mode) ─────────────────────────────────
-  const uniquePlayerIds = perPlayerDamage
+  const uniquePlayerIds = React.useMemo(() => perPlayerDamage
     ? [...new Set(targets.filter(t => t.playerId).map(t => t.playerId))]
-    : [];
+    : [], [perPlayerDamage, targets]);
 
   // For each player, how much have they distributed so far
   const playerDistributed = (pid) =>
@@ -93,7 +94,7 @@ const DamageDistribution = ({
     const target = targets[0];
     const key = target.isNPC ? `npc-${target.npcId}` : `${target.playerId}-${target.unitType}`;
     onUpdateDistribution(key, totalDamage);
-  }, [targets.length, totalDamage]);
+  }, [targets, totalDamage, onUpdateDistribution]);
 
   // Multiple targets: auto-distribute evenly on mount
   // In split mode, distribute each player's pool evenly across their own units
@@ -122,7 +123,7 @@ const DamageDistribution = ({
         onUpdateDistribution(key, perTarget + (idx < remainder ? 1 : 0));
       });
     }
-  }, [targets.length, totalDamage]);
+  }, [targets, totalDamage, onUpdateDistribution, perPlayerDamage, uniquePlayerIds]);
 
   const handleDistributionChange = (key, value) => {
     onUpdateDistribution(key, Math.max(0, parseInt(value) || 0));
@@ -406,4 +407,6 @@ const distInput = {
   fontFamily: '"Cinzel", Georgia, serif', fontWeight: "bold",
 };
 
-export default DamageDistribution;
+export default function DamageDistribution(props) {
+  return props.calculatorData ? <DistributionForm {...props} /> : null;
+}

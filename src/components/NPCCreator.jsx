@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { colors, surfaces, borders, fonts, btn, tierColors } from '../theme';
+import { colors, surfaces, fonts } from '../theme';
 
 
 
@@ -831,9 +831,9 @@ const ATTACK_TYPES = [
   { value: 'buff',   label: '✨ Buff/Debuff', color: '#fbbf24' },
 ];
 
-const AttackRow = ({ attack, index, canRemove, onChange, onRemove, inputStyle, labelStyle }) => {
+const AttackRow = ({ attack, canRemove, onChange, onRemove, inputStyle, labelStyle }) => {
   const type = attack.attackType || 'attack';
-  const typeConfig = ATTACK_TYPES.find(t => t.value === type) || ATTACK_TYPES[0];
+
   return (
     <div style={{
       background: 'rgba(0,0,0,0.3)',

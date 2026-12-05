@@ -17,13 +17,14 @@ export const getSlotCount = (p, unitType) => {
   return 1 + fromItems + fromUnit;
 };
 
+export const usesItemSlot = item => !!item && !item.isQuestItem && item.effect?.type !== 'key';
+
 export const getHeldCount = (p, unitType) => {
   if (!p) return 0;
   // Keys and quest items are slot-free — they never count against the unit's item limit
   return (p.inventory || []).filter(it =>
     it.heldBy === unitType &&
-    !it.isQuestItem &&
-    it.effect?.type !== 'key'
+    usesItemSlot(it)
   ).length;
 };
 

@@ -1,37 +1,37 @@
 import React from 'react';
 import { fonts, colors } from '../theme';
-import { createLobby, createLobbyWithCode, subscribeLobby, updateLobbyMeta } from '../services/lobbyService';
-import { buildInitialGameState, writeGameState } from '../services/gameStateService';
+import { createLobby, createLobbyWithCode, generateLobbyCode, subscribeLobby } from '../services/lobbyService';
+import { buildInitialGameState, startLobbyGame } from '../services/gameStateService';
+import { copyLobbyCode } from '../utils/copyLobbyCode';
 
 /**
  * CreateLobby
  * Step 1: GM picks a lobby code (generated or custom)
  * Step 2: Waiting room — shows code, live player list, Start Game button
  */
-const CreateLobby = ({ onGameStart, onBack }) => {
+const CreateLobby = ({ onGameStart, onBack, onCreated, waitingLobby, onResume, resumeError }) => {
   // Step 1 state
   const [step,          setStep]          = React.useState('pick');   // 'pick' | 'waiting' | 'error'
   const [generated,     setGenerated]     = React.useState('');       // auto-generated code
   const [customCode,    setCustomCode]    = React.useState('');       // what GM types
   const [useCustom,     setUseCustom]     = React.useState(false);
   const [creating,      setCreating]      = React.useState(false);
+  const [resumeCode, setResumeCode] = React.useState(null);
   const [codeError,     setCodeError]     = React.useState('');
 
   // Step 2 state
   const [lobbyCode,     setLobbyCode]     = React.useState('');
   const [gmUid,         setGmUid]         = React.useState('');
   const [players,       setPlayers]       = React.useState({});
-  const [error,         setError]         = React.useState('');
+  const [error]         = React.useState('');
   const [copied,        setCopied]        = React.useState(false);
+  const [startError, setStartError] = React.useState('');
+  const [starting, setStarting] = React.useState(false);
   const unsubRef = React.useRef(null);
 
   // Generate a code on mount for the GM to see
   React.useEffect(() => {
-    const words    = ['BEAR','WOLF','IRON','FIRE','GOLD','DARK','STORM','BLADE','CROW','VIPER','RUNE','FROST','EMBER','TITAN','SHADOW','DRAGON','OAK','STEEL','BONE','DUSK','MOON','SUN','VOID','BLOOD'];
-    const digits   = '23456789';
-    const word     = words[Math.floor(Math.random() * words.length)];
-    const nums     = Array.from({ length: 4 }, () => digits[Math.floor(Math.random() * digits.length)]).join('');
-    setGenerated(`${word}-${nums}`);
+    setGenerated(generateLobbyCode());
   }, []);
 
   // ── Code validation ──────────────────────────────────────────────────────
@@ -55,43 +55,50 @@ const CreateLobby = ({ onGameStart, onBack }) => {
     const validationError = useCustom ? validateCode(customCode) : '';
     if (validationError) { setCodeError(validationError); return; }
 
+    setResumeCode(null);
     setCreating(true);
     setCodeError('');
     try {
-      let result;
-      if (useCustom) {
-        result = await createLobbyWithCode(finalCode);
-      } else {
-        // Use the generated code — createLobby auto-ensures uniqueness
-        // but we want to use OUR generated code, so use createLobbyWithCode
-        result = await createLobbyWithCode(finalCode);
-      }
-      const { code, uid } = result;
+      const { code, uid } = await (useCustom ? createLobbyWithCode : createLobby)(finalCode);
       setLobbyCode(code);
       setGmUid(uid);
+      onCreated?.(code, uid);
       setStep('waiting');
 
       unsubRef.current = subscribeLobby(code, (data) => {
         setPlayers(data.players || {});
       });
     } catch (err) {
+      setResumeCode(err.resumeCode);
       setCodeError(err.message || 'Failed to create lobby.');
       setCreating(false);
     }
   };
 
-  const copyCode = () => {
-    navigator.clipboard.writeText(lobbyCode).then(() => {
+  React.useEffect(() => {
+    if (!waitingLobby) return;
+    setLobbyCode(waitingLobby.code);
+    setGmUid(waitingLobby.uid);
+    setStep('waiting');
+    setPlayers(waitingLobby.data.players || {});
+    return subscribeLobby(waitingLobby.code, data => setPlayers(data.players || {}));
+  }, [waitingLobby]);
+
+  const copyCode = async () => {
+    if (await copyLobbyCode(lobbyCode)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    });
+    }
   };
 
   const handleStartGame = async () => {
-    const initialState = buildInitialGameState({ players }, 'campaign');
-    await writeGameState(lobbyCode, initialState);
-    await updateLobbyMeta(lobbyCode, { gameStarted: true });
-    onGameStart({ lobbyCode, gmUid, players, initialState });
+    if (starting) return;
+    setStarting(true);
+    setStartError('');
+    try {
+      const initialState = await startLobbyGame(lobbyCode, data => buildInitialGameState(data));
+      onGameStart({ lobbyCode, gmUid, initialState });
+    } catch (err) { setStartError(err.message); setStarting(false); }
   };
 
   React.useEffect(() => {
@@ -113,8 +120,8 @@ const CreateLobby = ({ onGameStart, onBack }) => {
 
   // ── Step 1: Pick code ─────────────────────────────────────────────────────
   if (step === 'pick') {
-    const displayCode = useCustom ? customCode : generated;
-    const isValid     = useCustom ? !validateCode(customCode) : true;
+
+
 
     return (
       <div style={{ minHeight: '100svh', overflowY: 'auto', WebkitOverflowScrolling: 'touch', background: 'linear-gradient(145deg, #0a0505, #100808)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', fontFamily: fonts.body, padding: '2rem', boxSizing: 'border-box' }}>
@@ -163,6 +170,8 @@ const CreateLobby = ({ onGameStart, onBack }) => {
               </div>
             )}
 
+            {resumeCode && <button type="button" onClick={() => onResume(resumeCode)}>Resume {resumeCode}</button>}
+            {resumeCode && resumeError && <p role="alert">{resumeError}</p>}
             {codeError && (
               <div style={{ color: '#f87171', fontSize: '0.72rem', marginBottom: '0.5rem' }}>{codeError}</div>
             )}
@@ -210,7 +219,7 @@ const CreateLobby = ({ onGameStart, onBack }) => {
 
   // ── Step 2: Waiting room ──────────────────────────────────────────────────
   return (
-    <div style={{ minHeight: '100svh', overflowY: 'auto', WebkitOverflowScrolling: 'touch', background: 'linear-gradient(145deg, #0a0505, #100808)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-start', fontFamily: fonts.body, padding: '2rem', paddingTop: '2.5rem', paddingBottom: '3rem', boxSizing: 'border-box' }}>
+    <div style={{ minHeight: '100svh', overflowY: 'auto', WebkitOverflowScrolling: 'touch', background: 'linear-gradient(145deg, #0a0505, #100808)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-start', fontFamily: fonts.body, padding: '2.5rem 2rem 3rem', boxSizing: 'border-box' }}>
 
       <div style={{ width: '100%', maxWidth: '480px' }}>
 
@@ -265,12 +274,13 @@ const CreateLobby = ({ onGameStart, onBack }) => {
           )}
         </div>
 
-        {/* Start Game */}
+        {startError && <p role="alert">{startError}</p>}
         <button
           onClick={handleStartGame}
+          disabled={starting}
           style={{ width: '100%', padding: '1.1rem', background: 'linear-gradient(135deg, #7c1d1d, #6b1a1a)', border: '2px solid #ef4444', color: '#fecaca', borderRadius: '10px', cursor: 'pointer', fontFamily: fonts.body, fontWeight: '800', fontSize: '1rem', letterSpacing: '0.1em', textTransform: 'uppercase', boxShadow: '0 6px 20px rgba(239,68,68,0.2)', marginBottom: '0.75rem', transition: 'all 0.2s' }}
         >
-          ⚔️ Start Game
+          {starting ? 'Starting game…' : '⚔️ Start Game'}
           <div style={{ fontSize: '0.62rem', fontWeight: '600', opacity: 0.7, marginTop: '0.15rem', textTransform: 'none', letterSpacing: '0.03em' }}>
             {playerList.length === 0 ? 'You can start alone and players can join mid-session' : `Start with ${playerList.length} player${playerList.length !== 1 ? 's' : ''}`}
           </div>

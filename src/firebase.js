@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { getFirestore } from 'firebase/firestore';
 import { getAuth } from 'firebase/auth';
+import { playerPortalCode } from './utils/lobbySession';
 
 const firebaseConfig = {
   apiKey: "AIzaSyA2SXYwUPxWMe2GcrEleGQyOBEG2A9vu10",
@@ -11,7 +12,11 @@ const firebaseConfig = {
   appId: "1:1047543398326:web:35147bc5f6e3c0f5504b17"
 };
 
-const app = initializeApp(firebaseConfig);
+// The owner can also play. A named app keeps the player's anonymous credentials
+// separate from the existing GM login used by the default app in other tabs.
+const app = playerPortalCode()
+  ? initializeApp(firebaseConfig, 'battle-tracker-player')
+  : initializeApp(firebaseConfig);
 
 export const db   = getFirestore(app);
 export const auth = getAuth(app);

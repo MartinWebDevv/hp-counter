@@ -9,7 +9,10 @@ import { generateId } from '../utils/idUtils';
  * Renamed from UseLootHandlers (uppercase U violated hooks convention).
  */
 export const useLootHandlers = (players, updatePlayer, addLog, trackVP) => {
-  const [npcLootClaim,   setNpcLootClaim]   = useState(null);
+  const [npcClaims, setNpcClaims] = useState([]);
+  const claim = npcClaims[0];
+  const npcLootClaim = claim && { ...claim, player: players.find(p => p.id === claim.player?.id) || claim.player };
+  const setNpcLootClaim = next => setNpcClaims(queue => next ? [...queue, next] : queue.slice(1));
   const [chestLootClaim, setChestLootClaim] = useState(null);
   const [stealModal,     setStealModal]     = useState(null);
   const [destroyModal,   setDestroyModal]   = useState(null);
@@ -27,7 +30,7 @@ export const useLootHandlers = (players, updatePlayer, addLog, trackVP) => {
     const effect = item.effect || { type: 'manual', uses: 1 };
     const tag    = item.tag || (item.isQuestItem ? 'quest' : 'reactive');
     return {
-      id:          item.id || generateId('loot'),
+      id:          generateId('loot'),
       name:        item.name        || 'Unknown Item',
       description: item.description || '',
       tier:        item.tier        || 'Common',
@@ -50,10 +53,11 @@ export const useLootHandlers = (players, updatePlayer, addLog, trackVP) => {
 
   // ── NPC loot ──────────────────────────────────────────────────────────────
 
-  const handleConfirmNpcLoot = (assignedItems) => {
+  const handleConfirmNpcLoot = (assignedItems, recipient) => {
     if (!npcLootClaim) return;
-    const { player }  = npcLootClaim;
-    const droppedIds  = assignedItems.map(it => it.droppedItemId).filter(Boolean);
+    const player = players.find(p => p.id === recipient?.id) || npcLootClaim.player;
+    if (!player) { setNpcLootClaim(null); return; }
+    const droppedIds  = assignedItems.map(it => it.droppedItemId).filter(id => id != null);
     const newItems    = assignedItems.map(buildLootItem);
     let   inv         = (player.inventory || []).filter(it => !droppedIds.includes(it.id));
     inv = [...inv, ...newItems];
@@ -124,19 +128,21 @@ export const useLootHandlers = (players, updatePlayer, addLog, trackVP) => {
 
   // ── Chest loot ────────────────────────────────────────────────────────────
 
-  const handleChestLoot = (items, playerId, requiredKeyName) => {
+  const handleChestLoot = (items, playerId, requiredKeyName, markOpened) => {
     const player = players.find(p => String(p.id) === String(playerId));
     if (!player) return;
     const itemArray = Array.isArray(items) ? items : [items];
     // FIXED: now routes through buildLootItem so unlimited items (uses===0) are handled correctly
     const lootItems = itemArray.map(buildLootItem);
-    setChestLootClaim({ player, items: lootItems, requiredKeyName: requiredKeyName || null });
+    setChestLootClaim({ player, markOpened, items: lootItems, requiredKeyName: requiredKeyName || null });
   };
 
   const handleConfirmChestLoot = (assignedItems) => {
     if (!chestLootClaim) return;
-    const { player, requiredKeyName } = chestLootClaim;
-    const droppedIds = assignedItems.map(it => it.droppedItemId).filter(Boolean);
+    const { requiredKeyName, markOpened } = chestLootClaim;
+    const player = players.find(p => p.id === chestLootClaim.player.id);
+    if (!player) return;
+    const droppedIds = assignedItems.map(it => it.droppedItemId).filter(id => id != null);
     const newItems   = assignedItems.map(buildLootItem);
 
     let baseInventory = player.inventory || [];
@@ -144,10 +150,9 @@ export const useLootHandlers = (players, updatePlayer, addLog, trackVP) => {
       const nameLC = requiredKeyName.trim().toLowerCase();
       let keyIdx = baseInventory.findIndex(it => it.effect?.type === 'key' && it.name.trim().toLowerCase() === nameLC);
       if (keyIdx === -1) keyIdx = baseInventory.findIndex(it => it.name.trim().toLowerCase() === nameLC);
-      if (keyIdx !== -1) {
-        addLog(`🔑 "${baseInventory[keyIdx].name}" was used to open the chest.`, 'items');
-        baseInventory = baseInventory.filter((_, i) => i !== keyIdx);
-      }
+      if (keyIdx < 0) { setChestLootClaim(null); return; }
+      addLog(`🔑 "${baseInventory[keyIdx].name}" was used to open the chest.`, 'items');
+      baseInventory = baseInventory.filter((_, i) => i !== keyIdx);
     }
 
     let inv = baseInventory.filter(it => !droppedIds.includes(it.id));
@@ -165,6 +170,7 @@ export const useLootHandlers = (players, updatePlayer, addLog, trackVP) => {
       }
     });
     trackVP(player.id, 'itemsObtained', newItems.length);
+    markOpened?.();
     setChestLootClaim(null);
   };
 

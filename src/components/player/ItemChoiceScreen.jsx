@@ -1,7 +1,7 @@
 import React from 'react';
-import { colors, surfaces, fonts, btn, tierColors, hpBarColor, text, insetSection, pill } from '../../theme';
-import { writePendingRequest, resolvePendingChoice } from '../../services/gameStateService';
-import { getSlotCount, getHeldCount } from '../lootUtils';
+import { colors, fonts } from '../../theme';
+import { writePendingRequest } from '../../services/gameStateService';
+
 
 const TIER_ORDER = { Common: 0, Rare: 1, Legendary: 2 };
 const sortItems = (items) => [...(items || [])].sort((a, b) => {
@@ -79,7 +79,7 @@ const ItemChoiceScreen = ({ choice, lobbyCode, myPlayer, allPlayers, npcs, onSub
     if (effectType === 'resurrect') {
       if (cmdDown) units.push({ unitKey: 'commander', unitLabel: myPlayer.commanderStats?.customName || myPlayer.commander || 'Commander', hp: myPlayer.commanderStats?.hp ?? 0, maxHp: myPlayer.commanderStats?.maxHp ?? 1 });
       (myPlayer.subUnits || []).forEach((u, i) => {
-        if (u.hp <= 0 && (u.livesRemaining ?? 0) > 0) {
+        if (u.hp <= 0) {
           units.push({ unitKey: i === 0 ? 'special' : `soldier${i}`, unitLabel: u.name?.trim() || (i === 0 ? 'Special' : `Soldier ${i}`), hp: u.hp, maxHp: u.maxHp });
         }
       });

@@ -1,4 +1,6 @@
+import { useCampaignStorage } from '../utils/campaignStorage';
 import { useState, useEffect, useCallback } from 'react';
+import { generateId } from '../utils/idUtils';
 import { getModeConfig, DEFAULT_MODE } from '../data/gameModes';
 
 // ── localStorage key constants — change the prefix here only ─────────────────
@@ -29,7 +31,8 @@ const clearRevivalImmunity = (player) => {
  * useGameState
  * Manages players, rounds, combat log, game modes, and local persistence.
  */
-export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
+export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null, onPlayerTurnStart = null) => {
+  const storage = useCampaignStorage();
   const [players,                  setPlayers]                  = useState([]);
   const [currentRound,             setCurrentRound]             = useState(1);
   const [combatLog,                setCombatLog]                = useState([]);
@@ -41,7 +44,7 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
   const [gameStarted,              setGameStarted]              = useState(false);
   const [lootPool,                 setLootPool]                 = useState(() => {
     try {
-      const saved = localStorage.getItem(LS.lootPool);
+      const saved = storage.getItem(LS.lootPool);
       return saved ? JSON.parse(saved) : [];
     } catch { return []; }
   });
@@ -49,13 +52,13 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
   // ── Persistence: load on mount ────────────────────────────────────────────
   useEffect(() => {
     try {
-      const savedPlayers      = localStorage.getItem(LS.players);
-      const savedRound        = localStorage.getItem(LS.round);
-      const savedLog          = localStorage.getItem(LS.log);
-      const savedMode         = localStorage.getItem(LS.gameMode);
-      const savedCustom       = localStorage.getItem(LS.customSettings);
-      const savedIndex        = localStorage.getItem(LS.playerIndex);
-      const savedGameStarted  = localStorage.getItem(LS.gameStarted);
+      const savedPlayers      = storage.getItem(LS.players);
+      const savedRound        = storage.getItem(LS.round);
+      const savedLog          = storage.getItem(LS.log);
+      const savedMode         = storage.getItem(LS.gameMode);
+      const savedCustom       = storage.getItem(LS.customSettings);
+      const savedIndex        = storage.getItem(LS.playerIndex);
+      const savedGameStarted  = storage.getItem(LS.gameStarted);
 
       if (savedPlayers) {
         const parsed = JSON.parse(savedPlayers);
@@ -71,25 +74,35 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
     } catch (err) {
       console.error('Error loading saved game state:', err);
     }
-  }, []);
+  }, [storage]);
 
   // ── Persistence: save on change ───────────────────────────────────────────
   useEffect(() => {
     try {
-      localStorage.setItem(LS.players,     JSON.stringify(players));
-      localStorage.setItem(LS.round,       currentRound.toString());
-      localStorage.setItem(LS.log,         JSON.stringify(combatLog));
-      localStorage.setItem(LS.gameMode,    gameMode);
-      localStorage.setItem(LS.playerIndex, currentPlayerIndex.toString());
-      localStorage.setItem(LS.gameStarted, JSON.stringify(gameStarted));
-      localStorage.setItem(LS.lootPool,    JSON.stringify(lootPool));
+      storage.setItem(LS.players,     JSON.stringify(players));
+      storage.setItem(LS.round,       currentRound.toString());
+      storage.setItem(LS.log,         JSON.stringify(combatLog));
+      storage.setItem(LS.gameMode,    gameMode);
+      storage.setItem(LS.playerIndex, currentPlayerIndex.toString());
+      storage.setItem(LS.gameStarted, JSON.stringify(gameStarted));
+      storage.setItem(LS.lootPool,    JSON.stringify(lootPool));
       if (customModeSettings) {
-        localStorage.setItem(LS.customSettings, JSON.stringify(customModeSettings));
+        storage.setItem(LS.customSettings, JSON.stringify(customModeSettings));
       }
     } catch (err) {
       console.error('Error saving game state:', err);
     }
-  }, [players, currentRound, combatLog, gameMode, customModeSettings, currentPlayerIndex, gameStarted, lootPool]);
+  }, [storage, players, currentRound, combatLog, gameMode, customModeSettings, currentPlayerIndex, gameStarted, lootPool]);
+
+  const addLog = useCallback((message, category = 'system') => {
+    setCombatLog(prev => [{
+      id:        generateId('log'),
+      round:     currentRound,
+      message,
+      category,
+      timestamp: new Date().toISOString(),
+    }, ...prev]);
+  }, [currentRound]);
 
   // ── Mode helpers ──────────────────────────────────────────────────────────
 
@@ -210,7 +223,7 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
 
       if (isSuccessful) {
         const baseMax  = player.commanderStats.baseMaxHp || player.commanderStats.maxHp;
-        const newMaxHP = Math.floor(player.commanderStats.maxHp / 2);
+        const newMaxHP = Math.max(1, Math.floor(player.commanderStats.maxHp / 2));
         // Log inside the setter so the HP value is always accurate
         addLog(
           `${player.playerName}'s ${player.commanderStats?.customName || player.commander || 'Commander'} revived with ${newMaxHP}hp (new max)!`,
@@ -243,7 +256,7 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
         },
       };
     }));
-  }, []);  // addLog is stable — declared below with no deps
+  }, [addLog]);
 
   const processSquadRevive = useCallback((playerId, isSuccessful) => {
     setPlayers(prev => prev.map(player => {
@@ -258,7 +271,7 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
 
       if (isSuccessful) {
         const baseMax   = unit.baseMaxHp || unit.maxHp;
-        const newMaxHP  = Math.floor(unit.maxHp / 2);
+        const newMaxHP  = Math.max(1, Math.floor(unit.maxHp / 2));
         const newSubs   = player.subUnits.map((u, i) =>
           i === unitIndex
             ? { ...u, hp: newMaxHP, maxHp: newMaxHP, baseMaxHp: baseMax,
@@ -273,7 +286,7 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
       addLog(`❌ ${player.playerName}'s ${unit.name || `Unit ${unitIndex + 1}`} failed to revive — still in queue.`, 'combat');
       return player;
     }));
-  }, []);
+  }, [addLog]);
 
   // ── Squad wipe (exported for external callers, also used internally) ──────
   const checkSquadWipe = useCallback((player) => {
@@ -284,7 +297,7 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
       reviveQueue: [],
       subUnits: player.subUnits.map(u => ({ ...u, livesRemaining: 0, revives: 0 })),
     };
-  }, []);
+  }, [addLog]);
 
   // ── Game mode ─────────────────────────────────────────────────────────────
 
@@ -320,7 +333,7 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
 
     addLog(`Game mode changed to ${cfg.name}`, 'system');
     return true;
-  }, [players]);
+  }, [players, addLog]);
 
   // ── Status helpers ────────────────────────────────────────────────────────
 
@@ -333,15 +346,7 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
 
   // ── Turn management ───────────────────────────────────────────────────────
 
-  const addLog = useCallback((message, category = 'system') => {
-    setCombatLog(prev => [{
-      id:        Date.now(),
-      round:     currentRound,
-      message,
-      category,
-      timestamp: new Date().toISOString(),
-    }, ...prev]);
-  }, [currentRound]);
+
 
   const startGame = useCallback(() => {
     if (players.length === 0) return;
@@ -408,6 +413,7 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
       setCurrentRound(prev => prev + 1);
       setPlayersWhoActedThisRound([]);
       setCurrentPlayerIndex(firstAlive);
+      onPlayerTurnStart?.(players[firstAlive].id);
       if (onRoundAdvance) onRoundAdvance();
       addLog(`----- Round ${currentRound + 1} -----`, 'system');
     } else {
@@ -431,8 +437,9 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
         p.id === players[nextIdx]?.id ? clearRevivalImmunity(p) : p
       ));
       setCurrentPlayerIndex(nextIdx);
+      onPlayerTurnStart?.(players[nextIdx].id);
     }
-  }, [players, currentPlayerIndex, playersWhoActedThisRound, currentRound, isPlayerFullyDead, onRoundAdvance, onPlayerTurnEnd, addLog]);
+  }, [players, currentPlayerIndex, playersWhoActedThisRound, currentRound, isPlayerFullyDead, onRoundAdvance, onPlayerTurnEnd, onPlayerTurnStart, addLog]);
 
   // ── Game lifecycle ────────────────────────────────────────────────────────
 
@@ -447,19 +454,19 @@ export const useGameState = (onRoundAdvance = null, onPlayerTurnEnd = null) => {
       setPlayersWhoActedThisRound([]);
       setLootPool([]);
       Object.values(LS).forEach(key => {
-        try { localStorage.removeItem(key); } catch {}
+        try { storage.removeItem(key); } catch (err) { console.warn('Could not persist this change:', err); }
       });
       // NPC storage is managed separately
-      try { localStorage.removeItem('bt_npcs'); } catch {}
+      try { storage.removeItem('bt_npcs'); } catch (err) { console.warn('Could not persist this change:', err); }
     }
-  }, []);
+  }, [storage]);
 
   const loadGameState = useCallback((state) => {
     setPlayers(state.players || []);
     setCurrentRound(state.currentRound || 1);
     setCombatLog(state.combatLog || []);
-    setGameMode(state.gameMode || 'd20');
-    if (state.customModeSettings) setCustomModeSettings(state.customModeSettings);
+    setGameMode(state.gameMode || DEFAULT_MODE);
+    setCustomModeSettings(state.customModeSettings ?? null);
     setCurrentPlayerIndex(state.currentPlayerIndex || 0);
     setPlayersWhoActedThisRound(state.playersWhoActedThisRound || []);
     setGameStarted(state.gameStarted || false);

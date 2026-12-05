@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { colors, surfaces, borders, fonts, btn, tierColors, inputStyle as themeInput } from '../theme';
+import { colors, surfaces, borders, fonts } from '../theme';
 
 
 
@@ -89,9 +89,9 @@ const ChestCreator = ({ onSave, onCancel, lootPool, initialChest = null }) => {
         <input style={inputStyle} value={chest.requiredKeyName}
           onChange={e => set('requiredKeyName', e.target.value)}
           placeholder="e.g. Fang Key I  — leave blank for no key required" />
-        {chest.requiredKeyName.trim() && (
+        {(chest.requiredKeyName ?? '').trim() && (
           <div style={{ color: colors.textMuted, fontSize: '0.68rem', marginTop: '0.25rem' }}>
-            Player must hold an item named exactly <span style={{ color: colors.gold }}>"{chest.requiredKeyName.trim()}"</span> to open this chest.
+            Player must hold an item named exactly <span style={{ color: colors.gold }}>"{(chest.requiredKeyName ?? '').trim()}"</span> to open this chest.
           </div>
         )}
       </div>
@@ -237,9 +237,9 @@ const OpenChestModal = ({ chest, players, lootPool, onConfirm, onClose }) => {
 
   // Check if player holds the required key
   const playerHasKey = (p) => {
-    if (!chest.requiredKeyName.trim()) return true;
+    if (!(chest.requiredKeyName ?? '').trim()) return true;
     return (p?.inventory || []).some(
-      it => it.name.trim().toLowerCase() === chest.requiredKeyName.trim().toLowerCase()
+      it => it.name.trim().toLowerCase() === (chest.requiredKeyName ?? '').trim().toLowerCase()
     );
   };
 
@@ -251,14 +251,13 @@ const OpenChestModal = ({ chest, players, lootPool, onConfirm, onClose }) => {
       // All pre-loaded items drop — including keys if DM explicitly placed them
       dropped = chest.preloadedItems
         .map(id => lootPool.find(i => i.id === id))
-        .filter(Boolean)
-        .filter(it => !it.isQuestItem);
+        .filter(Boolean);
     } else {
       // Weighted random roll
       const tiers = ['Common', 'Rare', 'Legendary'];
       const weights = chest.tierWeights;
       const total = tiers.reduce((s, t) => s + (weights[t] || 0), 0);
-      if (total === 0) return;
+      if (total === 0) { setRolled([]); return; }
 
       for (let i = 0; i < chest.itemCount; i++) {
         // Roll tier
@@ -269,13 +268,14 @@ const OpenChestModal = ({ chest, players, lootPool, onConfirm, onClose }) => {
           if (rand <= 0) { chosenTier = tier; break; }
         }
         // Pick random item of that tier from pool
-        const pool = lootPool.filter(it => it.tier === chosenTier && !it.isQuestItem && it.effect?.type !== 'key');
+        const available = lootPool.filter(it => !it.isQuestItem && it.effect?.type !== 'key');
+        const pool = available.filter(it => it.tier === chosenTier);
         if (pool.length > 0) {
           dropped.push(pool[Math.floor(Math.random() * pool.length)]);
         } else {
           // Fallback: any item from pool
-          if (lootPool.length > 0) {
-            dropped.push(lootPool[Math.floor(Math.random() * lootPool.length)]);
+          if (available.length > 0) {
+            dropped.push(available[Math.floor(Math.random() * available.length)]);
           }
         }
       }
@@ -285,7 +285,7 @@ const OpenChestModal = ({ chest, players, lootPool, onConfirm, onClose }) => {
 
   const hasKey = player ? playerHasKey(player) : false;
   const canRoll = player && hasKey && !rolled;
-  const canConfirm = rolled && rolled.length > 0;
+  const canConfirm = rolled !== null && player && hasKey;
 
   return (
     <div onClick={onClose} style={{
@@ -336,7 +336,7 @@ const OpenChestModal = ({ chest, players, lootPool, onConfirm, onClose }) => {
         </div>
 
         {/* Key check */}
-        {player && chest.requiredKeyName.trim() && (
+        {player && (chest.requiredKeyName ?? '').trim() && (
           <div style={{
             padding: '0.6rem 0.85rem', borderRadius: '8px', marginBottom: '1rem',
             background: hasKey ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
@@ -414,7 +414,7 @@ const OpenChestModal = ({ chest, players, lootPool, onConfirm, onClose }) => {
               border: '2px solid #10b981', color: '#d1fae5',
               borderRadius: '8px', cursor: 'pointer',
               fontFamily: fonts.body, fontWeight: '800', fontSize: '0.9rem',
-            }}>✓ Give Loot to {player?.playerName}</button>
+            }}>{rolled.length ? '✓ Give Loot to ' + player.playerName : '✓ Open empty chest'}</button>
           )}
           <button onClick={onClose} style={{
             flex: 1, padding: '0.75rem',
@@ -558,8 +558,8 @@ const ChestPanel = ({ players, lootPool, chests, setChests, onGiveLoot, onConsum
 
   const handleConfirmOpen = (chestId, playerId, droppedItems) => {
     const player = players.find(p => String(p.id) === String(playerId));
-    // Mark chest as opened
-    setChests(prev => prev.map(c => c.id !== chestId ? c : {
+    if (!player) return;
+    const markOpened = () => setChests(prev => prev.map(c => c.id !== chestId ? c : {
       ...c,
       isOpened: true,
       openedBy: player?.playerName || 'Unknown',
@@ -569,13 +569,17 @@ const ChestPanel = ({ players, lootPool, chests, setChests, onGiveLoot, onConsum
     const chest = chests.find(c => c.id === chestId);
     const requiredKeyName = chest?.requiredKeyName?.trim() || null;
     if (droppedItems.length > 0) {
-      onGiveLoot(droppedItems, playerId, requiredKeyName);
+      onGiveLoot(droppedItems, playerId, requiredKeyName, markOpened);
     }
     // If no items dropped (empty chest), still need to consume the key
-    if (droppedItems.length === 0 && requiredKeyName && player) {
-      if (onConsumeKey) onConsumeKey(playerId, (player.inventory || []).filter(
-        it => it.name.trim().toLowerCase() !== requiredKeyName.toLowerCase()
-      ));
+    if (!droppedItems.length) {
+      if (requiredKeyName) {
+        const inventory = player.inventory || [];
+        const keyIndex = inventory.findIndex(it => it.name.trim().toLowerCase() === requiredKeyName.toLowerCase());
+        if (keyIndex < 0) return;
+        onConsumeKey?.(playerId, inventory.filter((_, index) => index !== keyIndex));
+      }
+      markOpened();
     }
     setOpeningChest(null);
   };

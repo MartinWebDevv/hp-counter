@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { colors, surfaces, borders, fonts } from '../theme';
+import { colors, surfaces } from '../theme';
 
 const RoundTimerBadge = ({ timers = [] }) => {
   const [hoveredId, setHoveredId] = useState(null);

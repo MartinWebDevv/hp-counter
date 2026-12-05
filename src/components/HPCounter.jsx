@@ -1,13 +1,17 @@
+import { useCampaignStorage, CampaignStorage, lobbyStorage } from '../utils/campaignStorage';
+import { settingsBtn, styles } from './gmPanelStyles';
+import { useGMRequests } from '../hooks/useGMRequests';
+import { parseCampaignFile, readCampaignSave } from '../utils/campaignSave';
 import React from 'react';
 import { useGameState }        from '../hooks/useGameState';
-import { colors, surfaces, borders, fonts, btn } from '../theme';
+import { colors, surfaces, fonts } from '../theme';
 import { useDamageCalculation } from '../hooks/useDamageCalculation';
 import { useNPCState }          from '../hooks/useNPCState';
-import { useVPState }           from '../hooks/useVPState';
-import { useLootHandlers }      from '../hooks/useLootHandlers';
+import { useVPState }           from '../hooks/UseVPState';
+import { useLootHandlers }      from '../hooks/UseLootHandlers';
 import { useCampaignTurn }      from '../hooks/useCampaignTurn';
-import { doc, updateDoc }       from 'firebase/firestore';
-import { db }                   from '../firebase';
+
+
 
 import PlayerCard          from './PlayerCard';
 import Calculator          from './Calculator';
@@ -24,29 +28,34 @@ import ChestPanel          from './ChestPanel';
 import VictoryPanel        from './VictoryPanel';
 import HandOffModal        from './HandOffModal';
 import { NpcLootModal, StealLootModal, DestroyItemModal } from './LootModals';
-import { getSlotCount, getHeldCount } from './lootUtils';
+
 import { getModeConfig }   from '../data/gameModes';
 import { useRoundTimers }       from '../hooks/useRoundTimers';
 import DMToolsPanel            from './DMToolsPanel';
 import { useCommanderTokens }  from '../hooks/useCommanderTokens';
 import RoundTimerPanel         from './RoundTimerPanel';
 import CommanderTokenPanel     from './CommanderTokenPanel';
-import useFirestoreSync        from '../hooks/useFirestoreSync';
-import { subscribePendingRequests, resolvePendingRequest, writePendingChoice, resolvePendingChoice, subscribePendingChoices } from '../services/gameStateService';
-import { subscribePlayerLeft, subscribePlayerRejoin, markPlayerLeft } from '../services/lobbyService';
+import { appendLobbyPlayer } from '../services/gameStateService';
+import { tickPlayerEffects, tickEffects } from '../utils/statusEffects';
+import useFirestoreSync, { recoverLobbyDraft } from '../hooks/useFirestoreSync';
+import { resolvePendingRequest, resolvePendingChoice } from '../services/gameStateService';
+import { subscribeLobby, markPlayerLeft } from '../services/lobbyService';
 import NPCCalculator from './NPCCalculator';
 import { SessionChestArchiveEntry, SessionRoomArchiveEntry, SessionArchiveEntry } from './SessionArchiveEntries';
 import SpawnModal from './SpawnModal';
 import FirstStrikeModal from './FirstStrikeModal';
 import { EndSessionModal, ManualStatsModal, STAT_FIELDS } from './SessionModals';
 import AwardShowcase from './AwardShowcase';
+import TableDisplayControl from './TableDisplayControl';
+import { unitDisplayLabel } from '../utils/unitUtils';
 import PvPDeathModal from './PvPDeathModal';
-import { settingsBtn, styles, TokenNotificationToast, TimerExpiredToast } from './GMStyles';
+import { TokenNotificationToast, TimerExpiredToast } from './GMStyles';
 
 
 
 
-const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, initialGameState = null, onEndGame = null }) => {
+const HPCounter = ({ lobbyCode = null, isMultiplayer = false, initialGameState = null, onEndGame = null }) => {
+  const storage = useCampaignStorage();
   // ── Round timers (init first so callback is ready for useGameState) ────────
   const roundTimers = useRoundTimers();
   // addLogRef — lets tokens use addLog before it's in scope
@@ -58,12 +67,13 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
     players, currentRound, combatLog, gameMode, customModeSettings,
     currentPlayerIndex, playersWhoActedThisRound, setPlayersWhoActedThisRound, gameStarted,
     setPlayers, addPlayer, removePlayer, reorderPlayers, updatePlayer,
-    toggleSquad, useRevive: useReviveBase, changeGameMode, getModeValues, startGame,
-    endTurn, endTurnSideEffectsOnly, undo, addLog, clearLog, loadGameState, processSquadRevive,
+    toggleSquad, useRevive: useReviveBase, changeGameMode, startGame,
+    endTurn, endTurnSideEffectsOnly, addLog, clearLog, loadGameState, processSquadRevive,
     lootPool, setLootPool, startNewSession, setCurrentRound,
   } = useGameState(
-    () => { roundTimers.onRoundAdvance(); },
-    (playerId) => { roundTimers.onPlayerTurnEnd(playerId); tokensOnRoundRef.current?.(playerId); tickNPCEffectsForPlayer(playerId); }
+    () => { roundTimers.onRoundAdvance(); tickNPCEffectsForPlayer(); },
+    (playerId) => { roundTimers.onPlayerTurnEnd(playerId); tokensOnRoundRef.current?.(playerId); tickNPCEffectsForPlayer(playerId); },
+    playerId => tickStatusForPlayer(playerId)
   );
 
   // Keep addLogRef current each render
@@ -71,6 +81,7 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
 
   // ── Multiplayer: initial load ref (effect placed after useNPCState) ────────
   const initialStateLoaded = React.useRef(false);
+  const [recovery] = React.useState(() => recoverLobbyDraft(lobbyCode, initialGameState?.syncMeta));
 
 
 
@@ -97,43 +108,42 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
 
   // ── Chest state ───────────────────────────────────────────────────────────
   const [chests, setChests] = React.useState(() => {
-    try { const s = localStorage.getItem('bt_chests'); return s ? JSON.parse(s) : []; } catch { return []; }
+    try { const s = storage.getItem('bt_chests'); return s ? JSON.parse(s) : []; } catch { return []; }
   });
   React.useEffect(() => {
-    try { localStorage.setItem('bt_chests', JSON.stringify(chests)); } catch {}
-  }, [chests]);
+    try { storage.setItem('bt_chests', JSON.stringify(chests)); } catch (err) { console.warn('Could not persist this change:', err); }
+  }, [storage, chests]);
 
   // ── VP state ──────────────────────────────────────────────────────────────
   const vp = useVPState(players, addLog);
 
   // ── NPC state ─────────────────────────────────────────────────────────────
-  // We need loot.setNpcLootClaim and campaign.lastAttackerIdRef before useNPCState,
-  // but they depend on useNPCState themselves. Use refs to break the circular dep.
+  // Kill resolution can open the loot dialog after both hooks have initialized.
   const npcLootClaimSetterRef  = React.useRef(null);
-  const lastAttackerIdRef      = React.useRef(null);
+
 
   // Past session NPC archive — persisted to localStorage
   const [pastSessionNPCs, setPastSessionNPCs] = React.useState(() => {
-    try { const s = localStorage.getItem('bt_pastSessionNPCs'); return s ? JSON.parse(s) : []; }
+    try { const s = storage.getItem('bt_pastSessionNPCs'); return s ? JSON.parse(s) : []; }
     catch { return []; }
   });
   const archiveNPCsRef = React.useRef(null);
 
   // Persist past session NPCs to localStorage
   React.useEffect(() => {
-    try { localStorage.setItem('bt_pastSessionNPCs', JSON.stringify(pastSessionNPCs)); } catch {}
-  }, [pastSessionNPCs]);
+    try { storage.setItem('bt_pastSessionNPCs', JSON.stringify(pastSessionNPCs)); } catch (err) { console.warn('Could not persist this change:', err); }
+  }, [storage, pastSessionNPCs]);
 
   // Past session Chest archive — persisted to localStorage
   const [pastSessionChests, setPastSessionChests] = React.useState(() => {
-    try { const s = localStorage.getItem('bt_pastSessionChests'); return s ? JSON.parse(s) : []; }
+    try { const s = storage.getItem('bt_pastSessionChests'); return s ? JSON.parse(s) : []; }
     catch { return []; }
   });
 
   // Persist past session Chests to localStorage
   React.useEffect(() => {
-    try { localStorage.setItem('bt_pastSessionChests', JSON.stringify(pastSessionChests)); } catch {}
-  }, [pastSessionChests]);
+    try { storage.setItem('bt_pastSessionChests', JSON.stringify(pastSessionChests)); } catch (err) { console.warn('Could not persist this change:', err); }
+  }, [storage, pastSessionChests]);
 
   const {
     npcs, activeNPCs, inactiveNPCs, deadNPCs,
@@ -142,9 +152,8 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
     openCreator, closeCreator, saveNPC, removeNPC, duplicateNPC,
     activateNPC, deactivateNPC,
     applyDamageToNPC, setNPCHP, triggerNextPhase, triggerNextEvolution, getNPCById, setNpcs, resetAllNPCs,
-    setOnEvolve,
-  } = useNPCState(addLog, (killedNPC) => {
-    const attackingPlayer = players.find(p => String(p.id) === String(lastAttackerIdRef.current)) || null;
+  } = useNPCState(addLog, (killedNPC, sourceId) => {
+    const attackingPlayer = players.find(p => String(p.id) === String(sourceId)) || null;
     const hasLoot = killedNPC.lootMode === 'weighted'
       ? (killedNPC.lootItemCount || 1) > 0
       : (killedNPC.lootTable?.length > 0);
@@ -183,1360 +192,106 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
   // Wire the ref so useNPCState callback can reach setNpcLootClaim
   npcLootClaimSetterRef.current = loot.setNpcLootClaim;
 
-  // ── Multiplayer: load initial state (all hooks are ready now) ────────────
-  React.useEffect(() => {
-    if (isMultiplayer && initialGameState && !initialStateLoaded.current) {
-      initialStateLoaded.current = true;
-      loadGameState(initialGameState);
-      if (initialGameState.npcs?.length) setNpcs(initialGameState.npcs);
-      if (initialGameState.chests?.length) setChests(initialGameState.chests);
-      if (initialGameState.lootPool?.length) setLootPool(initialGameState.lootPool);
-      // Restore vpStats from save file — overrides stale localStorage data
-      // Also zero out live session trackers so npcDamage etc don't bleed in
-      if (initialGameState.dmNotes) setDmNotes(initialGameState.dmNotes);
-      if (initialGameState.vpStats) {
-        const restoredVp = {};
-        Object.entries(initialGameState.vpStats).forEach(([pid, pdata]) => {
-          restoredVp[pid] = {
-            ...pdata,
-            // Zero live trackers so current session starts fresh
-            npcDamage: 0, pvpDamage: 0, damageTaken: 0,
-            revivesUsed: 0, finalBossKill: 0, warmonger: 0,
-            firstBlood: 0, itemsObtained: 0, leastDeaths: 0,
-            leastDamageTaken: 0,
-          };
-        });
-        vp.saveVpStats(restoredVp);
-      }
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMultiplayer, initialGameState]);
-
-  // ── Firestore sync — GM writes full state on every change ────────────────
-  // ── DM Notes — persisted in save file, not localStorage ─────────────────
   const [dmNotes, setDmNotes] = React.useState([]);
+  const [hydrated, setHydrated] = React.useState(false);
+  const [tableAttack, setTableAttack] = React.useState(null);
+  function announceAttack(actor, action, impacts) {
+    if (!actor) return;
+    setTableAttack(prev => ({ number: (prev?.number ?? 0) + 1, actor, action,
+      result: impacts.join(' · ') || 'No HP lost' }));
+  }
+  function announceNPCAttack(data, impacts) {
+    const members = data.isSquad ? data.squadMembers : [data];
+    const actor = members.map(m => activeNPCs.find(n => n.id === m.npcId)?.name).filter(Boolean).join(', ');
+    announceAttack(actor, data.attack?.name || 'Squad attack', impacts);
+  }
 
-  // Use a ref so campaign turn data can be included without hoisting issues
-  const campaignPlayerIdRef = React.useRef(null);
-  const activePanelRef = React.useRef('players'); // tracks activePanel for use in sync hook
-
-  useFirestoreSync({
-    lobbyCode,
-    isGM: isMultiplayer,
-    gameState: isMultiplayer ? {
-      players, currentRound, combatLog, gameMode,
-      currentPlayerIndex, gameStarted, lootPool,
-      playersWhoActedThisRound,
-      currentCampaignPlayerId: campaignPlayerIdRef.current,
-      npcs, chests,
-      roundTimers:        roundTimers.timers,
-      commanderTokens:    tokens.tokens,
-      vpStats:            vp.vpStats,
-      dmNotes,
-      vpCeremonyActive:   vp.vpCeremonyActive,
-      vpCeremonyFinished: vp.vpCeremonyFinished,
-      vpCeremonySession:  vp.vpCeremonySession,
-      // Current award card — synced so players see same card as GM in real time
-      // Only send when showcase is active — null on Finish so player switches to final sheet
-      vpAwardShowcase:    vp.awardShowcase ? {
-        awards:      vp.awardShowcase.awards,
-        index:       vp.awardShowcase.index,
-        sessionName: vp.awardShowcase.sessionName,
-      } : null,
-    } : null,
-    debounceMs: vp.vpCeremonyActive ? 0 : 800,
+  const [leftToasts, setLeftToasts] = React.useState([]);
+  const [rejoinToasts, setRejoinToasts] = React.useState([]);
+  const [processedNotices, setProcessedNotices] = React.useState(() => (recovery.acknowledgements || []).filter(a => a.field !== 'pendingRequests'));
+  const seenNotices = React.useRef(new Set(processedNotices.map(a => a.id)));
+  const [registrations, setRegistrations] = React.useState([]);
+  const applyPresence = React.useEffectEvent(data => {
+    const claims = new Set(Object.values(data.saveSlots || {}).map(slot => slot.claimedByUid));
+    setRegistrations(Object.values(data.players || {}).filter(p => !claims.has(p.uid) &&
+      (!data.isLoadedGame || p.newCharacter)));
+    const events = ['playerLeft', 'playerRejoin'].flatMap(field =>
+      Object.entries(data[field] || {}).map(([id, notice]) => ({ field, id, notice }))
+    ).filter(event => event.notice && !seenNotices.current.has(event.id))
+      .sort((a, b) => a.notice.timestamp - b.notice.timestamp);
+    if (!events.length) return;
+    for (const { field, id, notice } of events) {
+      seenNotices.current.add(id);
+      const leaving = field === 'playerLeft';
+      const show = leaving ? setLeftToasts : setRejoinToasts;
+      setPlayers(prev => prev.map(p => {
+        if (leaving && p.uid === notice.uid) return { ...p, isLeft: true, isAbsent: true };
+        if (!leaving && String(p.id) === String(notice.playerId)) {
+          return { ...p, uid: notice.uid, isLeft: false, isAbsent: false, isManual: false };
+        }
+        return p;
+      }));
+      addLog(notice.playerName + (leaving ? ' has left the game' : ' has rejoined the game'), 'system');
+      show(prev => [...prev, { id, playerName: notice.playerName }]);
+      setTimeout(() => show(prev => prev.filter(t => t.id !== id)), 5000);
+    }
+    setProcessedNotices(prev => [...prev, ...events.map(({ field, id }) => ({ field, id }))]);
   });
-
-  // ── GM: subscribe to player attack requests ───────────────────────────────
-  const [pendingRequests, setPendingRequests] = React.useState({});
   React.useEffect(() => {
-    if (!isMultiplayer || !lobbyCode) return;
-    const unsub = subscribePendingRequests(lobbyCode, setPendingRequests);
-    return () => unsub();
-  }, [isMultiplayer, lobbyCode]);
-
-  // ── Auto-process trade/gift responses outside of render ───────────────────
-  // firstPassChoice with a tradeAction must be handled in a useEffect, NOT during
-  // render — calling setGmTradeResult during render causes an infinite re-render loop.
-  const handledTradeRefs = React.useRef(new Set());
-  React.useEffect(() => {
-    if (!isMultiplayer) return;
-    const passChoices = Object.values(pendingRequests).filter(
-      r => r?.type === 'itemChoice' && r?.itemEffect === 'passChoice' && r?.tradeAction
-    );
-    passChoices.forEach(req => {
-      if (handledTradeRefs.current.has(req.reqId)) return;
-      handledTradeRefs.current.add(req.reqId);
-      handleTradeGiftResponse(req);
-    });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingRequests, isMultiplayer]);
-
-  // ── GM: player-left toast ─────────────────────────────────────────────────
-  const [leftToasts,     setLeftToasts]     = React.useState([]);
-  const seenLeftNotices = React.useRef(new Set());
-  React.useEffect(() => {
-    if (!isMultiplayer || !lobbyCode) return;
-    const unsub = subscribePlayerLeft(lobbyCode, (notices) => {
-      Object.values(notices).forEach(n => {
-        if (!n || seenLeftNotices.current.has(n.timestamp)) return;
-        seenLeftNotices.current.add(n.timestamp);
-        const id = n.timestamp;
-        setLeftToasts(prev => [...prev, { id, playerName: n.playerName }]);
-        // Mark the player as left in game state
-        setPlayers(prev => prev.map(p =>
-          p.uid === n.uid ? { ...p, isLeft: true, isAbsent: true } : p
-        ));
-        addLog(`🚪 ${n.playerName} has left the game`, 'system');
-        // Auto-dismiss toast after 5s
-        setTimeout(() => setLeftToasts(prev => prev.filter(t => t.id !== id)), 5000);
-      });
-    });
-    return () => unsub();
-  }, [isMultiplayer, lobbyCode]);
-
-  // ── GM: player-rejoin toast ───────────────────────────────────────────────
-  const [rejoinToasts,     setRejoinToasts]     = React.useState([]);
-  const seenRejoinNotices = React.useRef(new Set());
-  React.useEffect(() => {
-    if (!isMultiplayer || !lobbyCode) return;
-    const unsub = subscribePlayerRejoin(lobbyCode, (notices) => {
-      Object.values(notices).forEach(n => {
-        if (!n || seenRejoinNotices.current.has(n.timestamp)) return;
-        seenRejoinNotices.current.add(n.timestamp);
-        const id = n.timestamp;
-        setRejoinToasts(prev => [...prev, { id, playerName: n.playerName }]);
-        // Update local GM state by playerId (uid was null for absent players)
-        setPlayers(prev => prev.map(p =>
-          String(p.id) === String(n.playerId)
-            ? { ...p, uid: n.uid, isAbsent: false, isManual: false, isLeft: false }
-            : p
-        ));
-        addLog(`🔄 ${n.playerName} has rejoined the game`, 'system');
-        setTimeout(() => setRejoinToasts(prev => prev.filter(t => t.id !== id)), 5000);
-      });
-    });
-    return () => unsub();
-  }, [isMultiplayer, lobbyCode]);
-
-  // First pending attack request (show one at a time)
-  const firstRequest = Object.values(pendingRequests).find(r => r?.type === 'attack');
-  // First pending item request (shown when no attack request is pending)
-  const firstItemRequest = !firstRequest ? Object.values(pendingRequests).find(r => r?.type === 'useItem') : null;
-  // First pending item choice (player made their choice, GM confirms to execute)
-  const firstItemChoice = (!firstRequest && !firstItemRequest)
-    ? Object.values(pendingRequests).find(r => r?.type === 'itemChoice' && r?.itemEffect !== 'passChoice')
-    : null;
-  // First pending pass choice (player chose where to send item, GM confirms hand-off)
-  const firstPassChoice = (!firstRequest && !firstItemRequest && !firstItemChoice)
-    ? Object.values(pendingRequests).find(r => r?.type === 'itemChoice' && r?.itemEffect === 'passChoice')
-    : null;
-  // First pending end turn request
-  const firstEndTurnRequest = Object.values(pendingRequests).find(r => r?.type === 'endTurn') || null;
-
-  // Total queued requests behind whatever is currently showing
-  const totalAttackQueue = Object.values(pendingRequests).filter(r => r?.type === 'attack').length;
-  const totalItemQueue   = Object.values(pendingRequests).filter(r => r?.type === 'useItem').length;
-  const totalChoiceQueue = Object.values(pendingRequests).filter(r => r?.type === 'itemChoice').length;
-  // Combined behind-the-current count
-  const queueBehindAttack = totalAttackQueue - 1 + totalItemQueue + totalChoiceQueue;
-  const queueBehindItem   = totalItemQueue - 1 + totalChoiceQueue;
-
-  // ── GM: execute an approved item choice from the player ───────────────────
-  const handleExecuteItemChoice = (req) => {
-    resolvePendingRequest(lobbyCode, req.reqId);
-    // Also clear the pending choice that triggered this
-    if (req.choiceId) resolvePendingChoice(lobbyCode, req.choiceId);
-
-    const player = players.find(p => String(p.id) === String(req.playerId));
-    if (!player) return;
-
-    // Look up by id — never by index (inventory may be sorted differently than when request was sent)
-    const item = req.itemId
-      ? (player.inventory || []).find(it => it.id === req.itemId)
-      : null;
-    const effectType = req.itemEffect;
-
-    // ── The Guy unblockable attack — player attacks target ─────────────────
-    if (effectType === 'guyAttack') {
-      const numRolls = req.guyNumRolls || 1;
-      const dieType  = req.guyDieType  || 'd10';
-      const targetLabel = req.targetName || req.targetUnitLabel || 'Target';
-      const npcId = req.targetNpcId || null;
-
-      addLog(`🎲 The Guy — ${player.playerName} rolls ${numRolls}${dieType} unblockable vs ${targetLabel}`, 'combat');
-
-      // Open the player-direction calculator (attacker = player, target = NPC or player unit)
-      // openCalculator sets up the base data, then we patch in the target and Guy-specific fields
-      openCalculator(player.id, 'attack', 'commander');
-
-      // Patch calculatorData with target and Guy-specific overrides
-      // We do this via setCalculatorData which is exposed from useDamageCalculation
-      const hasPlayerTarget = !!(req.targetPlayerId && req.targetUnitKey);
-      const guyAttackData = {
-        attackerId: player.id,
-        attackerName: player.playerName,
-        attackingUnitType: 'commander',
-        attackerIsSquad: false,
-        attackerSquadMembers: [],
-        action: 'attack',
-        npcs,
-        // Guy-specific
-        isGuyAttack: true,
-        unblockable: true,
-        guyNumRolls: numRolls,
-        guyDieType: dieType,
-        // Target — NPC path
-        targetNPCId: npcId || null,
-        targetNPCIds: npcId ? [npcId] : [],
-        // Target — player path
-        targetId: hasPlayerTarget
-          ? { playerId: req.targetPlayerId, unitType: req.targetUnitKey }
-          : null,
-        targetSquadMembers: hasPlayerTarget
-          ? [{ playerId: req.targetPlayerId, unitType: req.targetUnitKey }]
-          : [],
-        targetIsSquad: hasPlayerTarget,
-        squadMemberHits: {},
-        soloHits: 0,
-      };
-      setCalculatorDataDirect(guyAttackData);
-      return;
-    }
-
-    // ── Own-unit targeting effects ──────────────────────────────────────────
-    if (req.targetType === 'self') {
-      const unitKey = req.targetUnitKey;
-      const isCommander = unitKey === 'commander';
-      const unitIdx = unitKey === 'special' ? 0 : parseInt((unitKey || '').replace('soldier', ''));
-
-      if (effectType === 'heal') {
-        const healAmt = item?.effect?.value || 0;
-        if (isCommander) {
-          const newHp = Math.min(player.commanderStats.hp + healAmt, player.commanderStats.maxHp);
-          updatePlayer(player.id, { commanderStats: { ...player.commanderStats, hp: newHp } });
-        } else {
-          const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, hp: Math.min(u.hp + healAmt, u.maxHp) } : u);
-          updatePlayer(player.id, { subUnits: newSubs });
-        }
-        addLog(`💚 ${player.playerName}'s ${req.targetUnitLabel} healed ${healAmt}hp`, 'combat');
-      } else if (effectType === 'maxHP') {
-        const boost = item?.effect?.value || 0;
-        if (isCommander) {
-          updatePlayer(player.id, { commanderStats: { ...player.commanderStats, maxHp: player.commanderStats.maxHp + boost, hp: player.commanderStats.hp + boost } });
-        } else {
-          const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, maxHp: u.maxHp + boost, hp: u.hp + boost } : u);
-          updatePlayer(player.id, { subUnits: newSubs });
-        }
-        addLog(`❤️ ${player.playerName}'s ${req.targetUnitLabel} max HP +${boost}`, 'combat');
-      } else if (effectType === 'attackBonus' || effectType === 'defenseBonus') {
-        const bonus = item?.effect?.value || 1;
-        const effectName = effectType === 'attackBonus' ? 'attackBuff' : 'defenseBuff';
-        const label = effectType === 'attackBonus' ? '⚔️↑' : '🛡️↑';
-        const newEffect = { type: effectName, value: bonus, duration: item?.effect?.duration || 1 };
-        if (isCommander) {
-          const existing = player.commanderStats.statusEffects || [];
-          updatePlayer(player.id, { commanderStats: { ...player.commanderStats, statusEffects: [...existing, newEffect] } });
-        } else {
-          const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, statusEffects: [...(u.statusEffects || []), newEffect] } : u);
-          updatePlayer(player.id, { subUnits: newSubs });
-        }
-        addLog(`${label} ${player.playerName}'s ${req.targetUnitLabel} +${bonus}`, 'combat');
-      } else if (effectType === 'shieldWall') {
-        const newEffect = { type: 'shieldWall', duration: 1, shieldedPlayerId: player.id };
-        if (isCommander) {
-          updatePlayer(player.id, { commanderStats: { ...player.commanderStats, statusEffects: [...(player.commanderStats.statusEffects || []), newEffect] } });
-        } else {
-          const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, statusEffects: [...(u.statusEffects || []), newEffect] } : u);
-          updatePlayer(player.id, { subUnits: newSubs });
-        }
-        addLog(`🛡️ Shield Wall applied to ${player.playerName}'s ${req.targetUnitLabel}`, 'combat');
-      } else if (effectType === 'counterStrike') {
-        const newEffect = { type: 'counterStrike', duration: item?.effect?.duration || 1 };
-        if (isCommander) {
-          updatePlayer(player.id, { commanderStats: { ...player.commanderStats, statusEffects: [...(player.commanderStats.statusEffects || []), newEffect] } });
-        } else {
-          const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, statusEffects: [...(u.statusEffects || []), newEffect] } : u);
-          updatePlayer(player.id, { subUnits: newSubs });
-        }
-        addLog(`⚡ Counter Strike applied to ${player.playerName}'s ${req.targetUnitLabel}`, 'combat');
-      } else if (effectType === 'cleanse') {
-        if (isCommander) {
-          const effects = (player.commanderStats.statusEffects || []);
-          updatePlayer(player.id, { commanderStats: { ...player.commanderStats, statusEffects: effects.slice(0, -1) } });
-        } else {
-          const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, statusEffects: (u.statusEffects || []).slice(0, -1) } : u);
-          updatePlayer(player.id, { subUnits: newSubs });
-        }
-        addLog(`✨ ${player.playerName}'s ${req.targetUnitLabel} cleansed one status effect`, 'combat');
-      } else if (effectType === 'fullCleanse') {
-        if (isCommander) {
-          updatePlayer(player.id, { commanderStats: { ...player.commanderStats, statusEffects: [] } });
-        } else {
-          const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, statusEffects: [] } : u);
-          updatePlayer(player.id, { subUnits: newSubs });
-        }
-        addLog(`✨✨ ${player.playerName}'s ${req.targetUnitLabel} fully cleansed`, 'combat');
-      } else if (effectType === 'resurrect') {
-        const reviveHp = 5;
-        const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, hp: reviveHp, livesRemaining: Math.max(0, (u.livesRemaining ?? 0) - 1) } : u);
-        updatePlayer(player.id, { subUnits: newSubs });
-        addLog(`💫 ${player.playerName}'s ${req.targetUnitLabel} resurrected at ${reviveHp}hp`, 'combat');
-      } else if (effectType === 'extraSlot') {
-        if (isCommander) {
-          updatePlayer(player.id, { commanderStats: { ...player.commanderStats, bonusSlots: (player.commanderStats.bonusSlots || 0) + 1 } });
-        } else {
-          const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, bonusSlots: (u.bonusSlots || 0) + 1 } : u);
-          updatePlayer(player.id, { subUnits: newSubs });
-        }
-        addLog(`🎒 ${player.playerName}'s ${req.targetUnitLabel} gained an extra item slot`, 'items');
-      }
-
-      // Remove item after use (unless uses remaining)
-      if (item) {
-        const uses = item.effect?.uses ?? 1;
-        const usesRemaining = item.effect?.usesRemaining ?? uses;
-        if (uses === 0) {
-          // unlimited — don't remove
-        } else if (usesRemaining <= 1) {
-          updatePlayer(player.id, { inventory: (player.inventory || []).filter(it => it.id !== item.id) });
-        } else {
-          const newInv = (player.inventory || []).map(it =>
-            it.id !== item.id ? it : { ...it, effect: { ...it.effect, usesRemaining: usesRemaining - 1 } }
-          );
-          updatePlayer(player.id, { inventory: newInv });
-        }
-      }
-
-      // Guy Legendary 1 — player picked an item, assign it to their chosen unit
-      if (effectType === 'theGuyLegendary1' && req.guyPickedItem) {
-        const pickedItem = { ...req.guyPickedItem, id: `guy_${Date.now()}_${Math.random().toString(36).slice(2,5)}`, heldBy: req.targetUnitKey, effect: { ...req.guyPickedItem.effect, usesRemaining: req.guyPickedItem.effect?.uses ?? 1 } };
-        const freshPlayer = players.find(p => String(p.id) === String(req.playerId));
-        if (freshPlayer) {
-          let newInv = [...(freshPlayer.inventory || [])];
-          if (req.swapItemId) newInv = newInv.filter(it => it.id !== req.swapItemId);
-          newInv = [...newInv, pickedItem];
-          updatePlayer(req.playerId, { inventory: newInv });
-          addLog(`🎲 The Guy (Legendary) — ${player.playerName} received ${pickedItem.name}`, 'items');
-        }
-        return;
-      }
-    }
-
-    // ── Enemy targeting effects ─────────────────────────────────────────────
-    if (req.targetType === 'enemy') {
-      const targetPlayerId = req.targetPlayerId;
-      const targetNpcId    = req.targetNpcId;
-      const unitKey        = req.targetUnitKey;
-      const isNPC          = !!targetNpcId;
-
-      if (isNPC) {
-        // Apply status effect directly to NPC (applyDamageToNPC doesn't support effects)
-        const npc = npcs.find(n => n.id === targetNpcId);
-        if (!npc) return;
-        const dur = item?.effect?.duration || 2;
-        const val = item?.effect?.value || item?.effect?.damagePerRound || 1;
-        let statusEntry = null;
-        let logMsg = '';
-        if (effectType === 'poisonVial') {
-          statusEntry = { type: 'poison', value: val, duration: dur, permanent: false, sourcePlayerId: player.id };
-          logMsg = `🧪 ${player.playerName} poisoned ${npc.name} (${val}hp×${dur}r)`;
-        } else if (effectType === 'stunGrenade') {
-          statusEntry = { type: 'stun', duration: 1, permanent: false, sourcePlayerId: player.id };
-          logMsg = `💣 ${player.playerName} stunned ${npc.name}`;
-        } else if (effectType === 'attackDebuffItem') {
-          statusEntry = { type: 'attackDebuff', value: item?.effect?.debuffValue || 1, duration: dur, permanent: false, sourcePlayerId: player.id };
-          logMsg = `⚔️↓ ${player.playerName} debuffed ${npc.name}'s attack`;
-        } else if (effectType === 'defenseDebuffItem') {
-          statusEntry = { type: 'defenseDebuff', value: item?.effect?.debuffValue || 1, duration: dur, permanent: false, sourcePlayerId: player.id };
-          logMsg = `🛡️↓ ${player.playerName} debuffed ${npc.name}'s defense`;
-        } else if (effectType === 'marked') {
-          statusEntry = { type: 'marked', duration: 1, permanent: false, sourcePlayerId: player.id };
-          logMsg = `🎯 ${player.playerName} marked ${npc.name}`;
-        }
-        if (!statusEntry) return;
-        setNpcs(prev => prev.map(n => n.id === targetNpcId ? { ...n, statusEffects: [...(n.statusEffects || []), statusEntry] } : n));
-        addLog(logMsg, 'combat');
-      } else {
-        // Apply to enemy player unit
-        const targetPlayer = players.find(p => String(p.id) === String(targetPlayerId));
-        if (!targetPlayer) return;
-        const isCommander = unitKey === 'commander';
-        const unitIdx = unitKey === 'special' ? 0 : parseInt((unitKey || '').replace('soldier', ''));
-        const dur = item?.effect?.duration || 2;
-        const val = item?.effect?.value || item?.effect?.damagePerRound || 1;
-        const newEffect = (() => {
-          if (effectType === 'poisonVial')        return { type: 'poison',       value: val,                          duration: dur };
-          if (effectType === 'stunGrenade')        return { type: 'stun',                                              duration: 1   };
-          if (effectType === 'attackDebuffItem')   return { type: 'attackDebuff', value: item?.effect?.debuffValue || 1, duration: dur };
-          if (effectType === 'defenseDebuffItem')  return { type: 'defenseDebuff',value: item?.effect?.debuffValue || 1, duration: dur };
-          if (effectType === 'marked')             return { type: 'marked',                                            duration: 1   };
-          return null;
-        })();
-        if (!newEffect) return;
-        if (isCommander) {
-          updatePlayer(targetPlayerId, { commanderStats: { ...targetPlayer.commanderStats, statusEffects: [...(targetPlayer.commanderStats.statusEffects || []), newEffect] } });
-        } else {
-          const newSubs = (targetPlayer.subUnits || []).map((u, i) => i === unitIdx ? { ...u, statusEffects: [...(u.statusEffects || []), newEffect] } : u);
-          updatePlayer(targetPlayerId, { subUnits: newSubs });
-        }
-        const effectLabels = { poisonVial: '🧪 Poisoned', stunGrenade: '💣 Stunned', attackDebuffItem: '⚔️↓ Attack Debuffed', defenseDebuffItem: '🛡️↓ Defense Debuffed', marked: '🎯 Marked' };
-        addLog(`${effectLabels[effectType] || effectType}: ${player.playerName} → ${targetPlayer.playerName}'s ${req.targetUnitLabel}`, 'combat');
-      }
-
-      // Remove item after use
-      if (item) {
-        updatePlayer(player.id, { inventory: (player.inventory || []).filter(it => it.id !== item.id) });
-      }
-    }
-
-    // ── Destroy Item ────────────────────────────────────────────────────────
-    if (req.targetType === 'destroyItem') {
-      const targetPlayer = players.find(p => String(p.id) === String(req.targetPlayerId));
-      if (!targetPlayer) return;
-      const newInv = (targetPlayer.inventory || []).filter(it => it.id !== req.destroyItemId);
-      updatePlayer(req.targetPlayerId, { inventory: newInv });
-
-      // Notify the targeted player
-      const noticeId = `destroyed_${Date.now()}`;
-      writePendingChoice(lobbyCode, noticeId, {
-        choiceId: noticeId,
-        type: 'destroyNotice',
-        targetPlayerUid: targetPlayer.uid,
-        targetPlayerId:  targetPlayer.id,
-        destroyedItemName: req.destroyedItemName,
-        byPlayerName:    player.playerName,
-        timestamp: Date.now(),
-      });
-      setTimeout(() => resolvePendingChoice(lobbyCode, noticeId), 6000);
-
-      // Remove destroyer's item too
-      if (item) updatePlayer(player.id, { inventory: (player.inventory || []).filter(it => it.id !== item.id) });
-      addLog(`💥 ${player.playerName} destroyed ${targetPlayer.playerName}'s "${req.destroyedItemName}"`, 'items');
-      if (item) setLastItemPlayed({ item, sourcePlayerId: player.id });
-    }
-    // Track last item played for Mirror — covers self, enemy, and destroy paths
-    if (item && req.targetType !== 'destroyItem') setLastItemPlayed({ item, sourcePlayerId: player.id });
-  };
-
-  const handleExecutePassChoice = (req) => {
-    resolvePendingRequest(lobbyCode, req.reqId);
-    if (req.choiceId) resolvePendingChoice(lobbyCode, req.choiceId);
-
-    const freshSource = players.find(p => String(p.id) === String(req.playerId));
-    const freshTarget = players.find(p => String(p.id) === String(req.passTargetPlayerId));
-    if (!freshSource || !freshTarget) return;
-
-    const item = req.itemId ? (freshSource.inventory || []).find(it => it.id === req.itemId) : null;
-    if (!item) return;
-
-    const sourceUnitLabel = loot.unitNameByType(freshSource, item.heldBy);
-    const targetUnitLabel = loot.unitNameByType(freshTarget, req.passTargetUnitType);
-
-    if (req.passMode === 'give') {
-      // ── GIVE: remove item from source, send giftNotice to target so they place it ──
-      const newSourceInv = (freshSource.inventory || []).filter(it => it.id !== item.id);
-      updatePlayer(freshSource.id, { inventory: newSourceInv });
-
-      // Write giftNotice to the target player
-      const noticeId = `gift_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-      writePendingChoice(lobbyCode, noticeId, {
-        choiceId:              noticeId,
-        type:                  'giftNotice',
-        targetPlayerUid:       freshTarget.uid,
-        targetPlayerId:        freshTarget.id,
-        initiatorPlayerName:   freshSource.playerName,
-        initiatorPlayerId:     freshSource.id,
-        offeredItemId:         item.id,
-        offeredItemName:       item.name,
-        offeredItemTier:       item.tier,
-        offeredItemDescription: item.description,
-        offeredItemEffect:     item.effect,
-        offeredItemHeldBy:     req.passTargetUnitType,
-        timestamp:             Date.now(),
-      });
-      addLog(`🎁 ${freshSource.playerName}'s ${sourceUnitLabel} gave "${item.name}" to ${freshTarget.playerName} — awaiting placement`, 'items');
-
-    } else if (req.passMode === 'trade') {
-      // ── TRADE INITIATION: send tradeRequest to target player ──
-      const tradeId = `trade_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-      writePendingChoice(lobbyCode, tradeId, {
-        choiceId:              tradeId,
-        type:                  'tradeRequest',
-        targetPlayerUid:       freshTarget.uid,
-        targetPlayerId:        freshTarget.id,
-        initiatorPlayerName:   freshSource.playerName,
-        initiatorPlayerId:     freshSource.id,
-        initiatorPlayerUid:    freshSource.uid,
-        initiatorUnitType:     item.heldBy,
-        offeredItemId:         item.id,
-        offeredItemName:       item.name,
-        offeredItemTier:       item.tier,
-        offeredItemDescription: item.description,
-        offeredItemIsQuest:    item.isQuestItem || false,
-        targetUnitType:        req.passTargetUnitType,
-        timestamp:             Date.now(),
-      });
-      addLog(`⇄ ${freshSource.playerName} initiated a trade with ${freshTarget.playerName} — awaiting response`, 'items');
-    }
-  };
-
-  // ── Handle trade/gift responses that come back as itemChoice pending requests ──
-  const handleTradeGiftResponse = (req) => {
-    resolvePendingRequest(lobbyCode, req.reqId);
-    if (req.choiceId) resolvePendingChoice(lobbyCode, req.choiceId);
-
-    const action = req.tradeAction;
-
-    // ── Gift placed: target chose a unit — execute immediately, no GM window needed ──
-    if (action === 'giftPlaced') {
-      const freshTarget = players.find(p => String(p.id) === String(req.playerId));
-      if (!freshTarget) return;
-      let newInv = [...(freshTarget.inventory || [])];
-      if (req.swapItemId) newInv = newInv.filter(it => it.id !== req.swapItemId);
-      // Look up item across all players — source already removed it on approve
-      let giftItem = null;
-      players.forEach(p => { const f = (p.inventory || []).find(it => it.id === req.itemId); if (f) giftItem = f; });
-      if (!giftItem) {
-        giftItem = { id: req.itemId, name: req.itemName, tier: req.itemTier || 'Common', heldBy: req.passTargetUnitType, effect: req.offeredItemEffect || { type: 'manual', uses: 1, usesRemaining: 1 }, description: req.offeredItemDescription || '', isQuestItem: false };
-      }
-      newInv = [...newInv, { ...giftItem, heldBy: req.passTargetUnitType }];
-      updatePlayer(freshTarget.id, { inventory: newInv });
-      const unitLabel = loot.unitNameByType(freshTarget, req.passTargetUnitType);
-      addLog(`🎁 ${freshTarget.playerName}'s ${unitLabel} received "${req.itemName}"`, 'items');
-      return;
-    }
-
-    // ── Trade: target offered an item back ──
-    if (action === 'offer') {
-      const initiator = players.find(p => String(p.id) === String(req.passTargetPlayerId));
-      const target    = players.find(p => String(p.id) === String(req.playerId));
-      if (!initiator || !target) return;
-      const counterItem = (target.inventory || []).find(it => it.id === req.passTradeItemId);
-      // Send tradeReview to initiator (player1)
-      const reviewId = `tradereview_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-      writePendingChoice(lobbyCode, reviewId, {
-        choiceId:              reviewId,
-        type:                  'tradeReview',
-        targetPlayerUid:       req.passTargetPlayerUid || initiator.uid,  // ← player1.uid (who sees this)
-        targetPlayerId:        initiator.id,
-        initiatorPlayerName:   initiator.playerName,
-        targetPlayerName:      target.playerName,
-        targetPlayerId2:       target.id,       // player2's id (for accept to find them)
-        targetPlayerUid2:      target.uid,      // player2's uid (renamed — NOT targetPlayerUid to avoid overwrite)
-        targetUnitType:        req.passTargetUnitType,
-        myItemId:              req.itemId,
-        myItemName:            req.itemName,
-        myItemTier:            req.itemTier,
-        counterItemId:         counterItem?.id,
-        counterItemName:       counterItem?.name,
-        counterItemTier:       counterItem?.tier,
-        counterItemDescription: counterItem?.description,
-        timestamp:             Date.now(),
-      });
-      addLog(`⇄ ${target.playerName} offered "${counterItem?.name || 'an item'}" in return — awaiting ${initiator.playerName}'s decision`, 'items');
-      return;
-    }
-
-    // ── Trade: target denied — notify initiator, no GM window needed ──
-    if (action === 'deny') {
-      const initiator = players.find(p => String(p.id) === String(req.passTargetPlayerId));
-      const target    = players.find(p => String(p.id) === String(req.playerId));
-      if (!initiator) return;
-      const resultId = `result_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-      writePendingChoice(lobbyCode, resultId, {
-        choiceId:        resultId,
-        type:            'tradeResult',
-        targetPlayerUid: req.passTargetPlayerUid || initiator.uid,
-        resultIcon:      '❌',
-        resultTitle:     'Trade Denied',
-        resultMessage:   `${target?.playerName || 'The other player'} declined your trade offer.`,
-        timestamp:       Date.now(),
-      });
-      addLog(`❌ ${target?.playerName || 'Player'} denied the trade with ${initiator.playerName}`, 'items');
-      return;
-    }
-
-    // ── Trade: initiator accepted — show GM final confirmation window ──
-    if (action === 'accept') {
-      const freshSource = players.find(p => String(p.id) === String(req.playerId));           // player1 (initiator)
-      const freshTarget = players.find(p => String(p.id) === String(req.passTargetPlayerId)); // player2 (target)
-      if (!freshSource || !freshTarget) return;
-      const myItem    = (freshSource.inventory || []).find(it => it.id === req.itemId);
-      const theirItem = (freshTarget.inventory || []).find(it => it.id === req.passTradeItemId);
-      if (!myItem || !theirItem) return;
-      setGmTradeResult({
-        outcome:    'accepted',
-        p1Name:     freshSource.playerName, p1Item: myItem.name,    p1ItemId: myItem.id,    p1Id: freshSource.id,
-        p2Name:     freshTarget.playerName, p2Item: theirItem.name, p2ItemId: theirItem.id, p2Id: freshTarget.id,
-        // Each item keeps its current heldBy — the traded item lands on the same unit slot
-        p1HeldBy:   myItem.heldBy,     // unit on player1 that receives theirItem
-        p2HeldBy:   theirItem.heldBy,  // unit on player2 that receives myItem
-        execReq:    req,
-      });
-      return;
-    }
-
-    // ── Trade: initiator countered (bounce trade request back to target) ──
-    if (action === 'counter') {
-      const initiator = players.find(p => String(p.id) === String(req.playerId));
-      const target    = players.find(p => String(p.id) === String(req.passTargetPlayerId));
-      if (!initiator || !target) return;
-      const myItem = (initiator.inventory || []).find(it => it.id === req.itemId);
-      if (!myItem) return;
-      const tradeId = `trade_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-      writePendingChoice(lobbyCode, tradeId, {
-        choiceId:              tradeId,
-        type:                  'tradeRequest',
-        targetPlayerUid:       req.passTargetPlayerUid || target.uid,
-        targetPlayerId:        target.id,
-        initiatorPlayerName:   initiator.playerName,
-        initiatorPlayerId:     initiator.id,
-        initiatorPlayerUid:    initiator.uid,
-        initiatorUnitType:     myItem.heldBy,
-        offeredItemId:         myItem.id,
-        offeredItemName:       myItem.name,
-        offeredItemTier:       myItem.tier,
-        offeredItemDescription: myItem.description,
-        targetUnitType:        req.passTargetUnitType,
-        isCounter:             true,
-        timestamp:             Date.now(),
-      });
-      addLog(`🔄 ${initiator.playerName} countered — trade sent back to ${target.playerName}`, 'items');
-      return;
-    }
-
-    // ── Trade: initiator denied/cancelled — notify target, no GM window needed ──
-    if (action === 'cancel') {
-      const initiator = players.find(p => String(p.id) === String(req.playerId));
-      const target    = players.find(p => String(p.id) === String(req.passTargetPlayerId));
-      if (target?.uid) {
-        const resultId = `result_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-        writePendingChoice(lobbyCode, resultId, {
-          choiceId:        resultId,
-          type:            'tradeResult',
-          targetPlayerUid: req.passTargetPlayerUid || target.uid,
-          resultIcon:      '❌',
-          resultTitle:     'Trade Cancelled',
-          resultMessage:   `${initiator?.playerName || 'The other player'} declined the trade.`,
-          timestamp:       Date.now(),
-        });
-      }
-      addLog(`❌ Trade cancelled by ${initiator?.playerName || 'player'}`, 'items');
-      return;
-    }
-  };
-
-  const handleApproveRequest = (req) => {
-    resolvePendingRequest(lobbyCode, req.reqId);
-    const attacker = players.find(p => String(p.id) === String(req.playerId));
-    if (!attacker) return;
-
-    // Build target data from the request
-    const isNPCTarget    = req.targetType === 'npc';
-    const targetNPCId    = isNPCTarget ? req.targetId : null;
-    const targetPlayerId = !isNPCTarget ? req.targetId : null;
-
-    // Build target squad members for DamageDistribution
-    // NPC target: use existing targetNPCIds path
-    // Player target with specific units: build from targetUnitKeys
-    // Player target without units (legacy): target the whole player (commander)
-    let targetSquadMembers = [];
-    if (isNPCTarget) {
-      const targetNPC = npcs.find(n => n.id === req.targetId);
-      if (targetNPC) {
-        targetSquadMembers = [{ isNPC: true, npcId: targetNPC.id, name: targetNPC.name }];
-      }
-    } else if (Array.isArray(req.targetUnitKeys) && req.targetUnitKeys.length > 0) {
-      // New flow: player selected specific units
-      req.targetUnitKeys.forEach((unitKey, i) => {
-        targetSquadMembers.push({
-          isNPC: false,
-          playerId: req.targetId,
-          unitType: unitKey,
-          name: req.targetUnitLabels?.[i] || unitKey,
-        });
-      });
-    } else {
-      // Legacy fallback: just the commander
-      targetSquadMembers = [{
-        isNPC: false,
-        playerId: req.targetId,
-        unitType: 'commander',
-        name: req.targetName,
-      }];
-    }
-    // (calculator counts initiator separately via attackingUnitType)
-    const isSquad = req.isSquadAttack && Array.isArray(req.squadUnits) && req.squadUnits.length > 0;
-    const squadMembers = isSquad
-      ? req.squadUnits.filter(k => k !== req.unitKey)
-      : [];
-    const squadMemberHits = {};
-    if (isSquad) {
-      // Initiator gets a hits entry too
-      squadMemberHits[req.unitKey] = 0;
-      squadMembers.forEach(uKey => { squadMemberHits[uKey] = 0; });
-    }
-
-    // openCalculator sets showCalculator + seeds basic data, then we override with full pre-fill
-    openCalculator(req.playerId, req.action, req.unitKey);
-    // Override with fully pre-filled data (target, squad) — runs synchronously after openCalculator
-    setCalculatorData({
-      attackerId:           req.playerId,
-      attackerName:         attacker.playerName,
-      attackingUnitType:    req.unitKey,
-      attackerIsSquad:      isSquad,
-      attackerSquadMembers: squadMembers,
-      squadMemberHits,
-      action:               req.action,
-      // Pre-fill NPC target
-      targetNPCId,
-      targetNPCIds:         targetNPCId ? [targetNPCId] : [],
-      // Pre-fill player target
-      // Always use the targetSquadMembers path for player targets —
-      // setting targetId with no unitType causes a crash in CalculatorD20
-      targetId:             null,
-      targetIsSquad:        targetSquadMembers.length > 0,
-      targetSquadMembers,
-      soloHits:             0,
-      npcs,
-    });
-  };
-
-  const handleDenyRequest = (req) => {
-    resolvePendingRequest(lobbyCode, req.reqId);
-    // Write a brief "denied" notice the player can detect
-    import('../services/gameStateService').then(({ writePendingRequest }) => {
-      const noticeId = `deny_${req.reqId}`;
-      writePendingRequest(lobbyCode, noticeId, {
-        type: 'denied',
-        reqId: noticeId,
-        targetPlayerId: req.playerId,
-        timestamp: Date.now(),
-      });
-      // Auto-clear after 4 seconds
-      setTimeout(() => resolvePendingRequest(lobbyCode, noticeId), 4000);
-    });
-  };
-
-  // Effect types that require the player to make a choice before GM executes
-  const PLAYER_CHOICE_EFFECTS = [
-    // Enemy targeting
-    'poisonVial', 'stunGrenade', 'attackDebuffItem', 'defenseDebuffItem', 'marked', 'destroyItem',
-    // Own unit targeting
-    'heal', 'maxHP', 'shieldWall', 'counterStrike',
-    'cleanse', 'fullCleanse', 'resurrect', 'extraSlot',
-  ];
-
-  const handleApproveItemRequest = (req) => {
-    resolvePendingRequest(lobbyCode, req.reqId);
-    const player = players.find(p => String(p.id) === String(req.playerId));
-    if (!player) return;
-
-    // Auto-execute simple destructive actions — no choice needed
-    if (req.action === 'drop' || req.action === 'useKey') {
-      if (item) updatePlayer(player.id, { inventory: (player.inventory || []).filter(it => it.id !== item.id) });
-      return;
-    }
-
-    // The Guy — open specialized DM confirm modal
-    if (req.action === 'use' && req.itemEffect === 'theGuy') {
-      setGuyTargetUnit(null);
-      setGuyConfirmModal({ req, player });
-      return;
-    }
-
-    // attackBonus / defenseBonus — auto-execute, no player picker needed
-    // Sets pending bonus on the player; calculator picks it up on next roll
-    if (req.action === 'use' && (req.itemEffect === 'attackBonus' || req.itemEffect === 'defenseBonus')) {
-      const item = req.itemId ? (player.inventory || []).find(it => it.id === req.itemId) : null;
-      if (item) {
-        const bonusKey = req.itemEffect === 'attackBonus' ? 'pendingAttackBonus' : 'pendingDefenseBonus';
-        const val = item.effect?.value || 1;
-        const label = req.itemEffect === 'attackBonus' ? '⚔️↑' : '🛡️↑';
-        // Consume item
-        const uses = item.effect?.uses ?? 1;
-        const usesRemaining = item.effect?.usesRemaining ?? uses;
-        let newInv;
-        if (uses === 0) {
-          newInv = player.inventory; // unlimited
-        } else if (usesRemaining <= 1) {
-          newInv = (player.inventory || []).filter(it => it.id !== item.id);
-        } else {
-          newInv = (player.inventory || []).map(it => it.id !== item.id ? it : { ...it, effect: { ...it.effect, usesRemaining: usesRemaining - 1 } });
-        }
-        updatePlayer(player.id, { [bonusKey]: (player[bonusKey] || 0) + val, inventory: newInv });
-        setLastItemPlayed({ item, sourcePlayerId: player.id });
-        addLog(`${label} ${player.playerName} primed +${val} ${req.itemEffect === 'attackBonus' ? 'attack' : 'defense'} bonus — applies on next roll`, 'items');
-      }
-      return;
-    }
-
-    // For 'use' — check if this effect needs a player-side choice
-    if (req.action === 'use' && PLAYER_CHOICE_EFFECTS.includes(req.itemEffect)) {
-      const choiceId = `choice_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      writePendingChoice(lobbyCode, choiceId, {
-        choiceId,
-        targetPlayerUid: player.uid,
-        targetPlayerId:  player.id,
-        playerName:      player.playerName,
-        itemId:          req.itemId,
-        itemName:        req.itemName,
-        itemEffect:      req.itemEffect,
-        // Pass full game context the player needs to make their choice
-        allPlayers:      players.map(p => ({
-          id: p.id, uid: p.uid, playerName: p.playerName, playerColor: p.playerColor,
-          commanderStats: p.commanderStats,
-          subUnits: p.subUnits,
-          inventory: p.inventory,
-          commander: p.commander,
-        })),
-        npcs: npcs.filter(n => n.active && !n.isDead).map(n => ({ id: n.id, name: n.name, hp: n.hp, maxHp: n.maxHp })),
-        timestamp: Date.now(),
-      });
-      return;
-    }
-
-    // 'pass' — send the player a picker so they choose target player + unit
-    if (req.action === 'pass') {
-      const choiceId = `passchoice_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      writePendingChoice(lobbyCode, choiceId, {
-        choiceId,
-        type:            'passChoice',
-        targetPlayerUid: player.uid,
-        targetPlayerId:  player.id,
-        playerName:      player.playerName,
-        itemId:          req.itemId,
-        itemName:        req.itemName,
-        itemEffect:      req.itemEffect,
-        timestamp:       Date.now(),
-      });
-      return;
-    }
-
-    // ── 'use' with no-target / global effects — auto-execute on approval ───
-    if (req.action === 'use') {
-      const item = req.itemId
-        ? (player.inventory || []).find(it => it.id === req.itemId)
-        : null;
-      const ef   = item?.effect;
-      if (!ef) return;
-
-      const dmgPerRound = ef.damagePerRound || 2;
-      const duration    = ef.duration || 3;
-
-      const consumeItem = () => {
-        // Always track this as the last-played item (for Mirror to copy)
-        setLastItemPlayed({ item, sourcePlayerId: player.id });
-        // Re-read fresh player inventory to avoid stale closure
-        const fresh = players.find(p => String(p.id) === String(req.playerId));
-        if (!fresh) return;
-        const uses          = ef.uses ?? 1;
-        const usesRemaining = ef.usesRemaining ?? uses;
-        if (uses === 0) return; // unlimited — keep in inventory, tracking already done above
-        if (usesRemaining <= 1) {
-          updatePlayer(player.id, { inventory: (fresh.inventory || []).filter(it => it.id !== item.id) });
-        } else {
-          const newInv = (fresh.inventory || []).map(it =>
-            it.id !== item.id ? it : { ...it, effect: { ...it.effect, usesRemaining: usesRemaining - 1 } }
-          );
-          updatePlayer(player.id, { inventory: newInv });
-        }
-      };
-
-      if (ef.type === 'npcPlague') {
-        const poisonEntry = { type: 'poison', value: dmgPerRound, duration, permanent: false, sourcePlayerId: player.id };
-        setNpcs(prev => prev.map(n =>
-          n.active && !n.isDead ? { ...n, statusEffects: [...(n.statusEffects || []), poisonEntry] } : n
-        ));
-        consumeItem();
-        addLog(`☠️ ${player.playerName} unleashed NPC Plague! All active NPCs are poisoned (${dmgPerRound}hp×${duration}r).`, 'items');
-        return;
-      }
-
-      if (ef.type === 'playerPlague') {
-        const poisonEntry = { type: 'poison', value: dmgPerRound, duration, permanent: false };
-        players.forEach(p => {
-          if (String(p.id) === String(player.id)) return;
-          const newCmdStats = { ...p.commanderStats, statusEffects: [...(p.commanderStats.statusEffects || []), poisonEntry] };
-          const newSubs     = (p.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), poisonEntry] } : u);
-          updatePlayer(p.id, { commanderStats: newCmdStats, subUnits: newSubs });
-        });
-        consumeItem();
-        addLog(`☠️ ${player.playerName} unleashed Player Plague! All enemy units are poisoned (${dmgPerRound}hp×${duration}r).`, 'items');
-        return;
-      }
-
-      if (ef.type === 'crownsFavor') {
-        const buffDuration = ef.duration || 1;
-        const buffEntry    = { type: 'attackBuff', value: 1, duration: buffDuration, permanent: false };
-        const freshSrc     = players.find(p => String(p.id) === String(player.id));
-        if (freshSrc) {
-          const newCmdStats = { ...freshSrc.commanderStats, statusEffects: [...(freshSrc.commanderStats.statusEffects || []), buffEntry] };
-          const newSubs     = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), buffEntry] } : u);
-          updatePlayer(freshSrc.id, { commanderStats: newCmdStats, subUnits: newSubs });
-        }
-        consumeItem();
-        addLog(`👑 Crown's Favor! ${player.playerName}'s faction gains +1 to all rolls for ${buffDuration} round(s).`, 'items');
-        return;
-      }
-
-      if (ef.type === 'nullify') {
-        const lastEf = lastItemPlayed?.item?.effect;
-        const effectTypeToRemove = lastEf ? ({
-          poisonVial: 'poison', npcPlague: 'poison', playerPlague: 'poison',
-          stunGrenade: 'stun', attackDebuffItem: 'attackDebuff',
-          defenseDebuffItem: 'defenseDebuff', marked: 'marked',
-          shieldWall: 'shieldWall', counterStrike: 'counterStrike',
-          attackBonus: 'attackBuff', crownsFavor: 'attackBuff',
-          defenseBonus: 'defenseBuff',
-        }[lastEf.type] || null) : null;
-        const removeLastEffect = (effects) => {
-          if (effectTypeToRemove) {
-            const idx = [...effects].reverse().findIndex(e => e.type === effectTypeToRemove);
-            if (idx !== -1) return effects.filter((_, i) => i !== effects.length - 1 - idx);
-          }
-          return effects.length > 0 ? effects.slice(0, -1) : [];
-        };
-        const freshSrc = players.find(p => String(p.id) === String(player.id));
-        if (freshSrc) {
-          const newCmdStats = { ...freshSrc.commanderStats, statusEffects: removeLastEffect(freshSrc.commanderStats.statusEffects || []) };
-          const newSubs     = (freshSrc.subUnits || []).map(u => ({ ...u, statusEffects: removeLastEffect(u.statusEffects || []) }));
-          updatePlayer(freshSrc.id, { commanderStats: newCmdStats, subUnits: newSubs });
-        }
-        consumeItem();
-        const label = effectTypeToRemove ? (lastItemPlayed?.item?.name || 'last effect') : 'last effect';
-        addLog(`🚫 ${player.playerName} used Nullify — ${label} removed from all own units!`, 'items');
-        return;
-      }
-
-      if (ef.type === 'mirror') {
-        if (!lastItemPlayed) {
-          addLog(`🪞 Mirror failed — no item has been played yet.`, 'items');
-          consumeItem();
-          return;
-        }
-        const { item: mirroredItem } = lastItemPlayed;
-        const mef = mirroredItem.effect;
-        if (mef?.type === 'mirror' || mef?.type === 'nullify') {
-          addLog(`🪞 Mirror cannot copy Mirror or Nullify.`, 'items');
-          consumeItem();
-          return;
-        }
-        const enemyTargetTypes = ['poisonVial','stunGrenade','attackDebuffItem','defenseDebuffItem','marked'];
-        const globalTypes      = ['npcPlague','playerPlague','crownsFavor'];
-        const selfTypes        = ['cleanse','fullCleanse','shieldWall','counterStrike','resurrect'];
-        if (enemyTargetTypes.includes(mef?.type)) {
-          // Need a target — open enemy picker with the mirrored item
-          setEnemyItemModal({ sourcePlayer: player, item: { ...mirroredItem, id: `mirror_${Date.now()}` }, isMirror: true, originalItemId: item.id, mirrorSourcePlayerId: player.id });
-          setEnemyTargetMode(null);
-          updatePlayer(player.id, { inventory: (player.inventory || []).filter(it => it.id !== item.id) });
-          setLastItemPlayed({ item, sourcePlayerId: player.id });
-        } else if (globalTypes.includes(mef?.type)) {
-          const mDmg = mef.damagePerRound || 2;
-          const mDur = mef.duration || 3;
-          const poisonEntry = { type: 'poison', value: mDmg, duration: mDur, permanent: false };
-          if (mef.type === 'npcPlague') {
-            setNpcs(prev => prev.map(n => n.active && !n.isDead ? { ...n, statusEffects: [...(n.statusEffects || []), poisonEntry] } : n));
-            addLog(`🪞 ${player.playerName} mirrored "${mirroredItem.name}" — all active NPCs poisoned (${mDmg}hp×${mDur}r)!`, 'items');
-          } else if (mef.type === 'playerPlague') {
-            players.forEach(p => {
-              if (String(p.id) === String(player.id)) return;
-              const newCmd  = { ...p.commanderStats, statusEffects: [...(p.commanderStats.statusEffects || []), poisonEntry] };
-              const newSubs = (p.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), poisonEntry] } : u);
-              updatePlayer(p.id, { commanderStats: newCmd, subUnits: newSubs });
-            });
-            addLog(`🪞 ${player.playerName} mirrored "${mirroredItem.name}" — all enemy units poisoned (${mDmg}hp×${mDur}r)!`, 'items');
-          } else if (mef.type === 'crownsFavor') {
-            const mBufDur = mef.duration || 1;
-            const buffEntry = { type: 'attackBuff', value: 1, duration: mBufDur, permanent: false };
-            const freshSrc  = players.find(p => String(p.id) === String(player.id));
-            if (freshSrc) {
-              const newCmd  = { ...freshSrc.commanderStats, statusEffects: [...(freshSrc.commanderStats.statusEffects || []), buffEntry] };
-              const newSubs = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), buffEntry] } : u);
-              updatePlayer(freshSrc.id, { commanderStats: newCmd, subUnits: newSubs });
-            }
-            addLog(`🪞 ${player.playerName} mirrored "${mirroredItem.name}" — faction gains +1 to all rolls for ${mBufDur} round(s)!`, 'items');
-          }
-          consumeItem();
-        } else if (selfTypes.includes(mef?.type)) {
-          const freshSrc = players.find(p => String(p.id) === String(player.id));
-          if (freshSrc) {
-            const mDuration2 = mef.duration || 1;
-            const addEff = (effects, entry) => [...(effects || []), entry];
-            if (mef.type === 'shieldWall') {
-              const entry   = { type: 'shieldWall', shieldedPlayerId: player.id, duration: mDuration2, permanent: false };
-              const newCmd  = { ...freshSrc.commanderStats, statusEffects: addEff(freshSrc.commanderStats.statusEffects, entry) };
-              const newSubs = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: addEff(u.statusEffects, entry) } : u);
-              updatePlayer(freshSrc.id, { commanderStats: newCmd, subUnits: newSubs });
-              addLog(`🪞 ${player.playerName} mirrored "${mirroredItem.name}" — Shield Wall active!`, 'items');
-            } else if (mef.type === 'counterStrike') {
-              const entry   = { type: 'counterStrike', duration: mDuration2, permanent: false };
-              const newCmd  = { ...freshSrc.commanderStats, statusEffects: addEff(freshSrc.commanderStats.statusEffects, entry) };
-              const newSubs = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: addEff(u.statusEffects, entry) } : u);
-              updatePlayer(freshSrc.id, { commanderStats: newCmd, subUnits: newSubs });
-              addLog(`🪞 ${player.playerName} mirrored "${mirroredItem.name}" — Counter Strike active!`, 'items');
-            } else {
-              // cleanse, fullCleanse, resurrect need a unit choice — log it for the DM
-              addLog(`🪞 ${player.playerName} mirrored "${mirroredItem.name}" — select a unit on their card.`, 'items');
-            }
-          }
-          consumeItem();
-        } else {
-          consumeItem();
-          addLog(`🪞 ${player.playerName} mirrored "${mirroredItem.name}"!`, 'items');
-        }
-        return;
-      }
-
-      // 'manual' and any unrecognised effect — just consume the item, DM narrates the effect
-      if (ef.type === 'manual' || ef.type === 'none') {
-        consumeItem();
-        addLog(`✦ ${player.playerName} used "${req.itemName}".`, 'items');
-        return;
-      }
-    }
-  };
-
-  // ── The Guy — execute the rolled outcome ──────────────────────────────────
-  const handleExecuteGuy = (req, player, extraData = {}) => {
-    const { guyRoll, itemTier } = req;
-    const tier = itemTier || 'Common';
-
-    // Remove the item from inventory first (one-time use) — look up by id
-    const removeItem = (p) => {
-      if (!req.itemId) return;
-      updatePlayer(p.id, { inventory: (p.inventory || []).filter(it => it.id !== req.itemId) });
-    };
-
-    if (tier === 'Common') {
-      if (guyRoll === 1) {
-        // +2 attack buff on commander (consumed on next calculator roll)
-        const newEffect = { type: 'attackBuff', value: 2, duration: 1, permanent: false };
-        const existing = player.commanderStats.statusEffects || [];
-        updatePlayer(player.id, { commanderStats: { ...player.commanderStats, statusEffects: [...existing, newEffect] } });
-        addLog(`🎲 The Guy (Common) — ${player.playerName} gets +2 to next attack roll`, 'combat');
-        removeItem(player);
-      } else if (guyRoll === 2) {
-        // Heal 2HP — DM picks unit via guyUnitTarget passed in extraData
-        const { targetUnitKey, targetUnitLabel } = extraData;
-        if (!targetUnitKey) return; // needs unit selection first
-        const isCommander = targetUnitKey === 'commander';
-        const unitIdx = targetUnitKey === 'special' ? 0 : parseInt((targetUnitKey || '').replace('soldier', ''));
-        if (isCommander) {
-          const newHp = Math.min(player.commanderStats.hp + 2, player.commanderStats.maxHp);
-          updatePlayer(player.id, { commanderStats: { ...player.commanderStats, hp: newHp } });
-        } else {
-          const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, hp: Math.min(u.hp + 2, u.maxHp) } : u);
-          updatePlayer(player.id, { subUnits: newSubs });
-        }
-        addLog(`🎲 The Guy (Common) — healed ${player.playerName}'s ${targetUnitLabel} 2hp`, 'combat');
-        removeItem(player);
-      } else if (guyRoll === 3) {
-        // Send player a target picker — they choose NPC or player unit, then DM gets calculator
-        addLog(`🎲 The Guy (Common) — ${player.playerName} picks a target for 1d10 unblockable damage`, 'combat');
-        removeItem(player);
-        setGuyConfirmModal(null);
-        const choiceId = `choice_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        writePendingChoice(lobbyCode, choiceId, {
-          choiceId, type: 'guyTargetPick',
-          targetPlayerUid: player.uid,
-          targetPlayerId: player.id,
-          playerName: player.playerName,
-          dice: '1d10', numRolls: 1, dieType: 'd10',
-          timestamp: Date.now(),
-        });
-        return;
-      } else if (guyRoll === 4) {
-        // Cleanse squad units of poison, burn, stun
-        const cleansedSubs = (player.subUnits || []).map(u => ({
-          ...u,
-          statusEffects: (u.statusEffects || []).filter(ef => !['poison','burn','stun'].includes(ef.type)),
-        }));
-        updatePlayer(player.id, { subUnits: cleansedSubs });
-        addLog(`🎲 The Guy (Common) — ${player.playerName}'s squad cleansed of poison, burn & stun`, 'combat');
-        removeItem(player);
-      }
-    } else if (tier === 'Rare') {
-      if (guyRoll === 1) {
-        // Heal 5HP — needs unit selection
-        const { targetUnitKey, targetUnitLabel } = extraData;
-        if (!targetUnitKey) return;
-        const isCommander = targetUnitKey === 'commander';
-        const unitIdx = targetUnitKey === 'special' ? 0 : parseInt((targetUnitKey || '').replace('soldier', ''));
-        if (isCommander) {
-          const newHp = Math.min(player.commanderStats.hp + 5, player.commanderStats.maxHp);
-          updatePlayer(player.id, { commanderStats: { ...player.commanderStats, hp: newHp } });
-        } else {
-          const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, hp: Math.min(u.hp + 5, u.maxHp) } : u);
-          updatePlayer(player.id, { subUnits: newSubs });
-        }
-        addLog(`🎲 The Guy (Rare) — healed ${player.playerName}'s ${targetUnitLabel} 5hp`, 'combat');
-        removeItem(player);
-      } else if (guyRoll === 2) {
-        // Extra 10" movement — visual status badge on commander, DM removes manually
-        const newEffect = { type: 'movementBoost', value: 10, duration: 999, permanent: true };
-        const existing = player.commanderStats.statusEffects || [];
-        updatePlayer(player.id, { commanderStats: { ...player.commanderStats, statusEffects: [...existing, newEffect] } });
-        addLog(`🎲 The Guy (Rare) — ${player.playerName} gets +10″ movement`, 'combat');
-        removeItem(player);
-      } else if (guyRoll === 3) {
-        // Send player a target picker — they choose NPC or player unit, then DM gets calculator
-        addLog(`🎲 The Guy (Rare) — ${player.playerName} picks a target for 2d10 unblockable damage`, 'combat');
-        removeItem(player);
-        setGuyConfirmModal(null);
-        const choiceId = `choice_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        writePendingChoice(lobbyCode, choiceId, {
-          choiceId, type: 'guyTargetPick',
-          targetPlayerUid: player.uid,
-          targetPlayerId: player.id,
-          playerName: player.playerName,
-          dice: '2d10', numRolls: 2, dieType: 'd10',
-          timestamp: Date.now(),
-        });
-        return;
-      } else if (guyRoll === 4) {
-        // +5 defense buff on commander
-        const newEffect = { type: 'defenseBuff', value: 5, duration: 1, permanent: false };
-        const existing = player.commanderStats.statusEffects || [];
-        updatePlayer(player.id, { commanderStats: { ...player.commanderStats, statusEffects: [...existing, newEffect] } });
-        addLog(`🎲 The Guy (Rare) — ${player.playerName} gets +5 to next defense roll`, 'combat');
-        removeItem(player);
-      }
-    } else if (tier === 'Legendary') {
-      if (guyRoll === 1) {
-        // Send player a loot picker (Common + Rare items from pool)
-        removeItem(player);
-        const choiceId = `choice_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        writePendingChoice(lobbyCode, choiceId, {
-          choiceId,
-          type: 'guyItemPick',
-          targetPlayerUid: player.uid,
-          targetPlayerId: player.id,
-          playerName: player.playerName,
-          lootPool: lootPool.filter(it => ['Common','Rare'].includes(it.tier)),
-          timestamp: Date.now(),
-        });
-        addLog(`🎲 The Guy (Legendary) — ${player.playerName} picks a Common or Rare item`, 'items');
-      } else if (guyRoll === 2) {
-        // Poison all NPCs (npcPlague)
-        const poisonEntry = { type: 'poison', value: 2, duration: 2, permanent: false, sourcePlayerId: player.id };
-        setNpcs(prev => prev.map(n => n.active && !n.isDead ? { ...n, statusEffects: [...(n.statusEffects || []), poisonEntry] } : n));
-        addLog(`🎲 The Guy (Legendary) — ${player.playerName} poisoned all NPCs`, 'combat');
-        removeItem(player);
-      } else if (guyRoll === 3) {
-        // Close Call — absorb next damage instance
-        const newEffect = { type: 'closeCall', duration: 999, permanent: true };
-        const existing = player.commanderStats.statusEffects || [];
-        updatePlayer(player.id, { commanderStats: { ...player.commanderStats, statusEffects: [...existing, newEffect] } });
-        addLog(`🎲 The Guy (Legendary) — ${player.playerName} will absorb their next hit`, 'combat');
-        removeItem(player);
-      } else if (guyRoll === 4) {
-        // Revive — needs unit selection from extraData
-        const { targetUnitKey, targetUnitLabel } = extraData;
-        if (!targetUnitKey) return;
-        const unitIdx = targetUnitKey === 'special' ? 0 : parseInt((targetUnitKey || '').replace('soldier', ''));
-        const newSubs = (player.subUnits || []).map((u, i) => {
-          if (i !== unitIdx) return u;
-          return { ...u, hp: u.maxHp, livesRemaining: 0 };
-        });
-        updatePlayer(player.id, { subUnits: newSubs });
-        addLog(`🎲 The Guy (Legendary) — ${player.playerName}'s ${targetUnitLabel} revived at full HP`, 'combat');
-        removeItem(player);
-      }
-    }
-    setGuyConfirmModal(null);
-  };
-
-  const handleDenyItemRequest = (req) => {
-    resolvePendingRequest(lobbyCode, req.reqId);
-    import('../services/gameStateService').then(({ writePendingRequest }) => {
-      const noticeId = `deny_${req.reqId}`;
-      writePendingRequest(lobbyCode, noticeId, {
-        type: 'denied',
-        reqId: noticeId,
-        targetPlayerId: req.playerId,
-        timestamp: Date.now(),
-      });
-      setTimeout(() => resolvePendingRequest(lobbyCode, noticeId), 4000);
-    });
-  };
+    if (hydrated && lobbyCode) return subscribeLobby(lobbyCode, data => applyPresence(data));
+  }, [hydrated, lobbyCode]);
 
   // ── Campaign turn management ───────────────────────────────────────────────
-  // ── Status effect tick (fires every round advance) ────────────────────────
-  // ── Per-player status effect tick ─────────────────────────────────────────
-  // Uses a ref so it always captures the latest players/updatePlayer/addLog
-  const tickStatusForPlayerRef = React.useRef(null);
-  tickStatusForPlayerRef.current = (playerId) => {
-    const player = players.find(p => String(p.id) === String(playerId));
-    if (!player) return;
-
-    let changed = false;
-    let newCmdStats = { ...player.commanderStats };
-    let newSubUnits = (player.subUnits || []).map(u => ({ ...u }));
-
-    // Shield Wall — remove from ALL players' units where shieldedPlayerId === this player's turn
-    // (Shield Wall lasts from when applied until this player's next turn starts)
-    players.forEach(p => {
-      let pCmdChanged = false;
-      let pSubChanged = false;
-      const filteredCmd = (p.commanderStats.statusEffects || []).filter(ef => {
-        if (ef.type === 'shieldWall' && ef.shieldedPlayerId === playerId) { pCmdChanged = true; return false; }
-        return true;
-      });
-      const filteredSubs = (p.subUnits || []).map(u => {
-        const filtered = (u.statusEffects || []).filter(ef => {
-          if (ef.type === 'shieldWall' && ef.shieldedPlayerId === playerId) { pSubChanged = true; return false; }
-          return true;
-        });
-        return pSubChanged ? { ...u, statusEffects: filtered } : u;
-      });
-      if (pCmdChanged || pSubChanged) {
-        updatePlayer(p.id, {
-          commanderStats: pCmdChanged ? { ...p.commanderStats, statusEffects: filteredCmd } : p.commanderStats,
-          subUnits: filteredSubs,
-        });
-        addLog(`🛡️ Shield Wall expired on ${p.playerName}'s units (${player.playerName}'s turn started)`, 'combat');
+  function tickStatusForPlayer(playerId) {
+    for (const player of players) {
+      const { changes, hits, expired } = tickPlayerEffects(player, playerId);
+      if (!changes) continue;
+      updatePlayer(player.id, changes);
+      for (const { type, effect, damage, killed } of hits) {
+        const unitLabel = loot.unitNameByType(player, type);
+        addLog(`${player.playerName}'s ${unitLabel} took ${damage}hp ${effect.type} damage${killed ? ' and was defeated' : ''}`, 'combat');
+        vp.trackVP(player.id, 'damageTaken', damage);
+        if (effect.sourcePlayerId != null) vp.trackVP(effect.sourcePlayerId, 'pvpDamage', damage);
+        const items = killed && player.inventory.filter(it => it.heldBy === type);
+        if (items?.length) setDeathQueue(queue => [...queue, { unitLabel, playerName: player.playerName,
+          items, playerId: player.id, victimUnitType: type, attackerId: effect.sourcePlayerId ?? null,
+          attackerUnitType: effect.sourceUnitType ?? 'commander' }]);
       }
-    });
-
-    // Tick commander effects
-    if ((newCmdStats.statusEffects || []).length > 0) {
-      const next = [];
-      for (const effect of newCmdStats.statusEffects) {
-        if (effect.type === 'poison') {
-          const dmg = effect.value || 0;
-          newCmdStats.hp = Math.max(0, newCmdStats.hp - dmg);
-          if (dmg > 0) vp.trackVP(player.id, 'damageTaken', dmg);
-          addLog(`🤢 ${player.playerName}'s ${newCmdStats.customName || player.commander} took ${dmg}hp poison damage`, 'combat');
-          changed = true;
-        }
-        if (effect.type === 'burn') {
-          const dmg = effect.value || 0;
-          newCmdStats.hp = Math.max(0, newCmdStats.hp - dmg);
-          if (dmg > 0) vp.trackVP(player.id, 'damageTaken', dmg);
-          addLog(`🔥 ${player.playerName}'s ${newCmdStats.customName || player.commander} took ${dmg}hp burn damage`, 'combat');
-          changed = true;
-        }
-        const dur = (effect.duration || 1) - 1;
-        if (dur > 0) {
-          next.push({ ...effect, duration: dur });
-        } else {
-          const expireLabel = { poison: '🤢 Poison', burn: '🔥 Burn', shieldWall: '🛡️ Shield Wall', counterStrike: '⚡ Counter Strike', marked: '🎯 Marked', stun: '💫 Stun', attackBuff: '⚔️↑ Atk Buff', defenseBuff: '🛡️↑ Def Buff', attackDebuff: '⚔️↓ Atk Debuff', defenseDebuff: '🛡️↓ Def Debuff' }[effect.type] || effect.type;
-          addLog(`${expireLabel} expired on ${player.playerName}'s ${newCmdStats.customName || player.commander}`, 'combat');
-          changed = true;
-        }
-      }
-      newCmdStats.statusEffects = next;
+      for (const { type, effect } of expired)
+        addLog(`${effect.type} expired on ${player.playerName}'s ${loot.unitNameByType(player, type)}`, 'combat');
     }
+  }
 
-    // Tick subunit effects
-    newSubUnits = newSubUnits.map((unit, idx) => {
-      if (!(unit.statusEffects || []).length) return unit;
-      changed = true;
-      let hp = unit.hp;
-      const next = [];
-      const uName = unit.name?.trim() || (idx === 0 ? 'Special' : `Soldier ${idx}`);
-      for (const effect of unit.statusEffects) {
-        if (effect.type === 'poison') {
-          const dmg = effect.value || 0;
-          hp = Math.max(0, hp - dmg);
-          if (dmg > 0) vp.trackVP(player.id, 'damageTaken', dmg);
-          addLog(`🤢 ${player.playerName}'s ${uName} took ${dmg}hp poison damage`, 'combat');
-        }
-        if (effect.type === 'burn') {
-          const dmg = effect.value || 0;
-          hp = Math.max(0, hp - dmg);
-          if (dmg > 0) vp.trackVP(player.id, 'damageTaken', dmg);
-          addLog(`🔥 ${player.playerName}'s ${uName} took ${dmg}hp burn damage`, 'combat');
-        }
-        const dur = (effect.duration || 1) - 1;
-        if (dur > 0) {
-          next.push({ ...effect, duration: dur });
-        } else {
-          const expLabel = { poison: '🤢 Poison', burn: '🔥 Burn', shieldWall: '🛡️ Shield Wall', counterStrike: '⚡ Counter Strike', marked: '🎯 Marked', stun: '💫 Stun', attackBuff: '⚔️↑ Atk Buff', defenseBuff: '🛡️↑ Def Buff', attackDebuff: '⚔️↓ Atk Debuff', defenseDebuff: '🛡️↓ Def Debuff' }[effect.type] || effect.type;
-          addLog(`${expLabel} expired on ${player.playerName}'s ${uName}`, 'combat');
-        }
-      }
-      return { ...unit, hp, statusEffects: next };
-    });
-
-    if (changed) {
-      updatePlayer(player.id, { commanderStats: newCmdStats, subUnits: newSubUnits });
+  function tickNPCEffectsForPlayer(playerId = null) {
+    // An absent source has no turns. Keep its effects on the round clock until it returns.
+    const due = effect => playerId == null
+      ? !players.some(p => !p.isAbsent && String(p.id) === String(effect.sourcePlayerId))
+      : effect.sourcePlayerId != null && String(effect.sourcePlayerId) === String(playerId);
+    for (const entry of npcs) {
+      const npc = getNPCById(entry.id);
+      if (!npc?.active || npc.isDead || !npc.statusEffects?.some(due)) continue;
+      const statusEffects = tickEffects(npc.statusEffects, due, (effect, amount) => {
+        const source = players.find(p => String(p.id) === String(effect.sourcePlayerId));
+        const damage = applyDamageToNPC(npc.id, amount, source?.playerName, effect.type, source?.id, effect.type);
+        if (damage && source) vp.trackVP(source.id, 'npcDamage', damage);
+      }, effect => addLog(`${effect.type} expired on ${npc.name}`, 'combat'));
+      setNpcs(prev => prev.map(n => n.id === npc.id ? { ...n, statusEffects } : n));
     }
-  };
-
-  // ── Tick NPC status effects ──────────────────────────────────────────────
-  // Effects with sourcePlayerId tick at end of that player's turn (same as player effects)
-  // Effects without sourcePlayerId (NPC-sourced) tick once per round
-
-  const tickNPCEffectsForPlayer = React.useCallback((playerId) => {
-    setNpcs(prev => prev.map(npc => {
-      if (!npc.active || npc.isDead) return npc;
-      const effects = npc.statusEffects || [];
-      const hasPlayerEffects = effects.some(ef => String(ef.sourcePlayerId) === String(playerId));
-      if (!hasPlayerEffects) return npc;
-      let hp = npc.hp;
-      const next = [];
-      for (const ef of effects) {
-        if (String(ef.sourcePlayerId) !== String(playerId)) { next.push(ef); continue; }
-        if (ef.type === 'poison') { const dmg = ef.value || 2; hp = Math.max(0, hp - dmg); if (dmg > 0) vp.trackVP(playerId, 'npcDamage', dmg); addLog(`🤢 NPC "${npc.name}" took ${dmg}hp poison damage`, 'combat'); }
-        if (ef.type === 'burn')   { const dmg = ef.value || 2; hp = Math.max(0, hp - dmg); if (dmg > 0) vp.trackVP(playerId, 'npcDamage', dmg); addLog(`🔥 NPC "${npc.name}" took ${dmg}hp burn damage`, 'combat'); }
-        if (ef.permanent) { next.push(ef); continue; }
-        const dur = (ef.duration || 1) - 1;
-        if (dur > 0) { next.push({ ...ef, duration: dur }); }
-        else {
-          const expLabel = { poison:'🤢 Poison', burn:'🔥 Burn', stun:'💫 Stun', marked:'🎯 Marked', attackDebuff:'⚔️↓ Atk Debuff', defenseDebuff:'🛡️↓ Def Debuff', attackBuff:'⚔️↑ Atk Buff', defenseBuff:'🛡️↑ Def Buff' }[ef.type] || ef.type;
-          addLog(`${expLabel} expired on NPC "${npc.name}"`, 'combat');
-        }
-      }
-      const justDied = npc.hp > 0 && hp <= 0;
-      if (justDied) addLog(`💀 NPC "${npc.name}" was killed by a status effect!`, 'combat');
-      return { ...npc, hp, isDead: justDied ? true : npc.isDead, statusEffects: next };
-    }));
-  }, [addLog]);
-
-  // Global tick at round advance — only for effects with no sourcePlayerId (NPC-originated effects)
-  const tickNPCStatusRef = React.useRef(null);
-  tickNPCStatusRef.current = () => {
-    setNpcs(prev => prev.map(npc => {
-      if (!npc.active || npc.isDead) return npc;
-      const effects = npc.statusEffects || [];
-      const hasGlobal = effects.some(ef => !ef.sourcePlayerId);
-      if (!hasGlobal) return npc;
-      let hp = npc.hp;
-      const next = [];
-      for (const ef of effects) {
-        if (ef.sourcePlayerId) { next.push(ef); continue; }
-        if (ef.type === 'poison') { const dmg = ef.value || 2; hp = Math.max(0, hp - dmg); addLog(`🤢 NPC "${npc.name}" took ${dmg}hp poison damage`, 'combat'); }
-        if (ef.type === 'burn')   { const dmg = ef.value || 2; hp = Math.max(0, hp - dmg); addLog(`🔥 NPC "${npc.name}" took ${dmg}hp burn damage`, 'combat'); }
-        if (ef.permanent) { next.push(ef); continue; }
-        const dur = (ef.duration || 1) - 1;
-        if (dur > 0) { next.push({ ...ef, duration: dur }); }
-        else {
-          const expLabel = { poison:'🤢 Poison', burn:'🔥 Burn', stun:'💫 Stun', marked:'🎯 Marked', attackDebuff:'⚔️↓ Atk Debuff', defenseDebuff:'🛡️↓ Def Debuff', attackBuff:'⚔️↑ Atk Buff', defenseBuff:'🛡️↑ Def Buff' }[ef.type] || ef.type;
-          addLog(`${expLabel} expired on NPC "${npc.name}"`, 'combat');
-        }
-      }
-      const justDied = npc.hp > 0 && hp <= 0;
-      if (justDied) addLog(`💀 NPC "${npc.name}" was killed by a status effect!`, 'combat');
-      return { ...npc, hp, isDead: justDied ? true : npc.isDead, statusEffects: next };
-    }));
-  };
+  }
 
   const campaign = useCampaignTurn(
     players, activeNPCs, getNPCById, playersWhoActedThisRound, currentRound,
     endTurnSideEffectsOnly, addLog, updatePlayer, setNpcs, applyDamageToNPC, vp.trackVP,
-    () => { roundTimers.onRoundAdvance(); tickNPCStatusRef.current?.(); },
-    (deathData) => setDeathLootModal(deathData),
+    () => { roundTimers.onRoundAdvance(); tickNPCEffectsForPlayer(); },
+    death => setDeathQueue(queue => [...queue, death]),
     null, // onCreateTimer — passed per-call not globally
-    (playerId) => { tickStatusForPlayerRef.current?.(playerId); }, // onTurnStart
+    tickStatusForPlayer, // onTurnStart
     (data) => setGuyCloseCallModal(data), // onGuyCloseCall
     setPlayersWhoActedThisRound,  // direct setter — campaign owns acted list
     setCurrentRound               // direct setter — campaign owns round counter
   );
 
-  // archiveNPCsRef — snapshot all current NPCs then clear for new session
+  // Archive the completed session before resetting live combat state.
   archiveNPCsRef.current = (sessionName) => {
     const snapshot = npcs.map(npc => ({
       id: npc.id, name: npc.name, hp: npc.hp, maxHp: npc.maxHp,
@@ -1554,8 +309,7 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
       }));
       setPastSessionChests(prev => [...prev, { sessionName, chests: chestSnapshot }]);
     }
-    setNpcs([]);
-    setChests([]);
+
   };
 
   // ── Damage calculation ────────────────────────────────────────────────────
@@ -1567,8 +321,19 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
 
   // ── Squad revive ──────────────────────────────────────────────────────────
   const [squadRevivePlayerId, setSquadRevivePlayerId] = React.useState(null);
-  const [deathLootModal, setDeathLootModal] = React.useState(null); // { unitLabel, playerName, items, playerId } — NPC killed player unit
-  const [pvpDeathModal,  setPvpDeathModal]  = React.useState(null); // { unitLabel, playerName, items, playerId, attackerPlayer, attackerUnitType }
+  const [deathQueue, setDeathQueue] = React.useState(() => {
+    try { return JSON.parse(storage.getItem('bt_pendingDeathLoot') || '[]'); }
+    catch { return []; }
+  });
+  React.useEffect(() => {
+    try { storage.setItem('bt_pendingDeathLoot', JSON.stringify(deathQueue)); }
+    catch (err) { console.warn('Could not save pending loot:', err); }
+  }, [storage, deathQueue]);
+  const casualty = deathQueue[0];
+  const looter = casualty && players.find(p => p.id === casualty.attackerId);
+  const pvpDeathModal = looter ? casualty : null;
+  const deathLootModal = pvpDeathModal ? null : casualty;
+  const nextCasualty = () => setDeathQueue(queue => queue.slice(1));
   const [spawnModal, setSpawnModal] = React.useState(null);
   const [guyConfirmModal, setGuyConfirmModal] = React.useState(null); // { req, player } — The Guy DM confirm
   const [guyTargetUnit, setGuyTargetUnit] = React.useState(null); // { unitKey, label } — unit picked in Guy modal
@@ -1577,20 +342,24 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
   const [enemyItemModal, setEnemyItemModal] = React.useState(null); // { sourcePlayer, item, isMirror, originalItemId }
   const [lastItemPlayed, setLastItemPlayed] = React.useState(null); // { item, sourcePlayerId }
   const [enemyTargetMode, setEnemyTargetMode] = React.useState(null); // 'npc' | 'player' // { attack } — confirm before creating NPC
-  const setDeathLootModalRef = React.useRef(null);
-  setDeathLootModalRef.current = setDeathLootModal;
-  const setPvpDeathModalRef = React.useRef(null);
-  setPvpDeathModalRef.current = setPvpDeathModal;
+  const {
+    appliedItems, acknowledgeItems, acknowledgeWithSave, firstRequest, firstItemRequest, firstItemChoice, firstPassChoice, firstEndTurnRequest,
+    queueBehindAttack, queueBehindItem, handleExecuteItemChoice, handleExecutePassChoice,
+    handleApproveRequest, handleDenyRequest, handleApproveItemRequest, handleExecuteGuy
+  } = useGMRequests({ isRolling: showCalculator || showDamageDistribution, recoveredAcks: recovery.acknowledgements,
+    lobbyCode, isMultiplayer, players, npcs, lootPool, updatePlayer, setNpcs, addLog, loot,
+    openCalculator, setCalculatorData, setCalculatorDataDirect, setGuyTargetUnit, setGuyConfirmModal,
+    setEnemyItemModal, setEnemyTargetMode, lastItemPlayed, setLastItemPlayed, setGmTradeResult
+  });
   const squadRevivePlayer = squadRevivePlayerId ? players.find(p => String(p.id) === String(squadRevivePlayerId)) : null;
   const handleSquadRevive = (playerId, isSuccessful) => {
     processSquadRevive(playerId, isSuccessful);
-    vp.trackVP(playerId, 'revivesUsed', 1);
+    if (isSuccessful) vp.trackVP(playerId, 'revivesUsed', 1);
     setSquadRevivePlayerId(null);
   };
 
   // ── UI state ──────────────────────────────────────────────────────────────
   const [activePanel,      setActivePanel]      = React.useState('players');
-  activePanelRef.current = activePanel; // keep ref current for sync hook
   const [showStats,        setShowStats]        = React.useState(false);
   const [showModeSelector, setShowModeSelector] = React.useState(false);
   const [viewMode,         setViewMode]         = React.useState('all');
@@ -1618,8 +387,75 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
     ? getNPCById(currentCampaignTurn.id) : null;
   const currentCampaignNPCId    = null; // NPCs are visual-only in turn order — they never hold the active turn
 
-  // Keep ref in sync so the main useFirestoreSync always has the latest value
-  campaignPlayerIdRef.current = currentCampaignPlayerId;
+  const campaignState = {
+    players, currentRound, combatLog, gameMode, customModeSettings, currentPlayerIndex,
+    currentCampaignTurn, currentCampaignPlayerId, playersWhoActedThisRound, gameStarted, lootPool, npcs, chests,
+    campaignTurnIndex: campaign.campaignTurnIndex, npcsWhoActedThisRound: campaign.npcsWhoActedThisRound,
+    roundTimers: roundTimers.timers, commanderTokens: tokens.tokens, tokensEnabled: tokens.tokensEnabled,
+    vpStats: vp.vpStats, sessionCount: vp.sessionCount, firstBloodAwarded: vp.firstBloodAwarded,
+    vpAwardShowcase: vp.awardShowcase, vpCeremonyActive: vp.vpCeremonyActive,
+    vpCeremonyFinished: vp.vpCeremonyFinished, vpCeremonySession: vp.vpCeremonySession,
+    dmNotes, pendingDeathLoot: deathQueue, pastSessionNPCs, pastSessionChests, lastAggressors: campaign.lastAggressors, lastItemPlayed,
+  };
+
+  function restoreCampaign(raw) {
+    const state = readCampaignSave(raw);
+    setTableAttack(null);
+    loadGameState(state);
+    setNpcs(state.npcs);
+    setChests(state.chests);
+    setLootPool(state.lootPool);
+    setDmNotes(state.dmNotes);
+    setDeathQueue(state.pendingDeathLoot);
+    setPastSessionNPCs(state.pastSessionNPCs);
+    setPastSessionChests(state.pastSessionChests);
+    roundTimers.setTimers(state.roundTimers);
+    tokens.setTokens(state.commanderTokens);
+    tokens.setTokensEnabled(state.tokensEnabled);
+    campaign.setLastAggressors(state.lastAggressors);
+    setLastItemPlayed(state.lastItemPlayed);
+    campaign.setCampaignTurnIndex(state.campaignTurnIndex, state.currentCampaignTurn ??
+      (state.currentCampaignPlayerId != null ? { type: 'player', id: state.currentCampaignPlayerId } : null));
+    campaign.setNpcsWhoActedThisRound(state.npcsWhoActedThisRound);
+    vp.saveVpStats(state.vpStats);
+    vp.persistSessionCount(state.sessionCount);
+    vp.setFirstBloodAwarded(state.firstBloodAwarded);
+    vp.setAwardShowcase(state.vpAwardShowcase);
+    vp.setVpCeremonyActive(state.vpCeremonyActive);
+    vp.setVpCeremonyFinished(state.vpCeremonyFinished);
+    vp.setVpCeremonySession(state.vpCeremonySession);
+  }
+
+  const restoreInitial = React.useEffectEvent(restoreCampaign);
+  React.useEffect(() => {
+    if (initialStateLoaded.current || (isMultiplayer && !initialGameState)) return;
+    initialStateLoaded.current = true;
+    if (isMultiplayer) restoreInitial(recovery.gameState ?? initialGameState);
+    else {
+      try {
+        const saved = storage.getItem('bt_campaignSave');
+        if (saved) restoreInitial(JSON.parse(saved));
+      } catch (error) { console.warn('Could not restore the offline campaign:', error); }
+    }
+    setHydrated(true);
+  }, [isMultiplayer, initialGameState, storage, recovery]);
+
+  const offlineSave = !isMultiplayer && hydrated ? JSON.stringify(campaignState) : null;
+  React.useEffect(() => {
+    if (offlineSave) {
+      try { storage.setItem('bt_campaignSave', offlineSave); }
+      catch (error) { console.warn('Could not save the offline campaign:', error); }
+    }
+  }, [storage, offlineSave]);
+
+  const sync = useFirestoreSync({
+    lobbyCode, recovery, initialState: initialGameState, meta: initialGameState?.syncMeta, gameState: isMultiplayer && hydrated ? campaignState : null,
+    acknowledgements: [...processedNotices, ...appliedItems],
+    onAcknowledged: ids => {
+      setProcessedNotices(prev => prev.filter(notice => !ids.has(notice.id)));
+      acknowledgeItems(ids);
+    },
+  });
 
   const currentModeConfig = getModeConfig(gameMode);
   const currentPlayer     = isCampaign
@@ -1644,7 +480,7 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
 
   // ── Save / Load ───────────────────────────────────────────────────────────
   const saveGameToFile = () => {
-    const state = { players, currentRound, combatLog, gameMode, customModeSettings, currentPlayerIndex, playersWhoActedThisRound, gameStarted, npcs, lootPool, chests, vpStats: vp.vpStats, pastSessionNPCs, pastSessionChests, dmNotes, savedAt: new Date().toISOString() };
+    const state = readCampaignSave({ ...campaignState, savedAt: new Date().toISOString() });
     const blob  = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
     const url   = URL.createObjectURL(blob);
     const a     = document.createElement('a');
@@ -1660,41 +496,17 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
       const reader = new FileReader();
       reader.onload = (ev) => {
         try {
-          const state = JSON.parse(ev.target.result);
-          if (!state.players || !Array.isArray(state.players)) { alert('Invalid save file!'); return; }
+          const state = parseCampaignFile(ev.target.result);
           // In offline mode, clear all session-specific flags — absent/manual/left only apply in live multiplayer
           if (!isMultiplayer && state.players) {
             state.players = state.players.map(p => ({ ...p, isAbsent: false, isManual: false, isLeft: false }));
           }
-          loadGameState(state);
-          if (state.npcs)     setNpcs(state.npcs);
-          if (state.lootPool) setLootPool(state.lootPool);
-          if (state.chests)   setChests(state.chests);
-          if (state.vpStats) {
-            // Restore historical awards but zero live trackers for a fresh session
-            const restoredVp = {};
-            Object.entries(state.vpStats).forEach(([pid, pdata]) => {
-              restoredVp[pid] = {
-                ...pdata,
-                npcDamage: 0, pvpDamage: 0, damageTaken: 0,
-                revivesUsed: 0, finalBossKill: 0, warmonger: 0,
-                firstBlood: 0, itemsObtained: 0, leastDeaths: 0,
-                leastDamageTaken: 0,
-              };
-            });
-            vp.saveVpStats(restoredVp);
-          }
-          // Restore session NPC archive from file, or clear if this save doesn't have one
-          setPastSessionNPCs(state.pastSessionNPCs || []);
-          try { localStorage.setItem('bt_pastSessionNPCs', JSON.stringify(state.pastSessionNPCs || [])); } catch {};
-          // Restore session Chest archive
-          setPastSessionChests(state.pastSessionChests || []);
-          try { localStorage.setItem('bt_pastSessionChests', JSON.stringify(state.pastSessionChests || [])); } catch {};
-          if (state.dmNotes) setDmNotes(state.dmNotes);
-          addLog(`Game loaded from ${new Date(state.savedAt).toLocaleString()}`, 'system');
+          restoreCampaign(state);
+          addLog(`Game loaded from ${file.name}`, 'system');
           alert('Game loaded successfully!');
-        } catch { alert('Failed to load save file.'); }
+        } catch (err) { alert(err.message); }
       };
+      reader.onerror = () => alert('The save file could not be read.');
       reader.readAsText(file);
     };
     input.click();
@@ -1711,7 +523,130 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
       updatePlayer(playerId, { isAbsent: true, isLeft: true, isManual: false });
       addLog(`🚪 ${player.playerName} was kicked — slot available for rejoin`, 'system');
       if (isMultiplayer && lobbyCode && player.uid) {
-        try { await markPlayerLeft(lobbyCode, player.uid, player.playerName); } catch {}
+        try { await markPlayerLeft(lobbyCode, player.uid, player.playerName); } catch (err) { console.warn('Could not persist this change:', err); }
+      }
+    }
+  };
+
+  const handleGlobalItem = (srcPlayer, item) => {
+    const ef = item.effect;
+    const dmgPerRound = ef.damagePerRound ?? ef.value ?? 2;
+    const duration = ef.duration ?? 2;
+    const consume = () => {
+      const freshSrc = players.find(p => String(p.id) === String(srcPlayer.id));
+      if (!freshSrc) return;
+      const uses = item.effect?.uses ?? 1;
+      const remaining = item.effect?.usesRemaining ?? uses;
+      if (uses !== 0) {
+        const inventory = remaining <= 1 ? freshSrc.inventory.filter(it => it.id !== item.id)
+          : freshSrc.inventory.map(it => it.id === item.id ? { ...it, effect: { ...it.effect, usesRemaining: remaining - 1 } } : it);
+        updatePlayer(srcPlayer.id, { inventory });
+      }
+      setLastItemPlayed({ item, sourcePlayerId: srcPlayer.id });
+    };
+    if (ef?.type === 'npcPlague') {
+      // Poison all active NPCs
+      const poisonEntry = { type: 'poison', value: dmgPerRound, duration, permanent: false, sourcePlayerId: srcPlayer.id };
+      setNpcs(prev => prev.map(n => n.active && !n.isDead ? { ...n, statusEffects: [...(n.statusEffects || []), poisonEntry] } : n));
+      consume();
+      addLog(`☠️ ${srcPlayer.playerName} unleashed NPC Plague! All active NPCs are poisoned (${dmgPerRound}hp×${duration}r).`, 'items');
+    } else if (ef?.type === 'playerPlague') {
+      // Poison all enemy players' units
+      const poisonEntry = { type: 'poison', value: dmgPerRound, duration, permanent: false, sourcePlayerId: srcPlayer.id };
+      players.forEach(p => {
+        if (String(p.id) === String(srcPlayer.id)) return;
+        const newCmdStats = { ...p.commanderStats, statusEffects: [...(p.commanderStats.statusEffects || []), poisonEntry] };
+        const newSubs = (p.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), poisonEntry] } : u);
+        updatePlayer(p.id, { commanderStats: newCmdStats, subUnits: newSubs });
+      });
+      consume();
+      addLog(`☠️ ${srcPlayer.playerName} unleashed Player Plague! All enemy units are poisoned (${dmgPerRound}hp×${duration}r).`, 'items');
+    } else if (ef?.type === 'crownsFavor') {
+      const buffDuration = ef.duration || 1;
+      const buffEntry = { type: 'attackBuff', value: 1, duration: buffDuration, permanent: false };
+      const freshSrc = players.find(p => String(p.id) === String(srcPlayer.id));
+      if (freshSrc) {
+        const newCmdStats = { ...freshSrc.commanderStats, statusEffects: [...(freshSrc.commanderStats.statusEffects || []), buffEntry] };
+        const newSubs = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), buffEntry] } : u);
+        updatePlayer(freshSrc.id, { commanderStats: newCmdStats, subUnits: newSubs });
+      }
+      consume();
+      addLog(`👑 Crown's Favor! ${srcPlayer.playerName}'s faction gains +1 to all rolls for ${buffDuration} round(s).`, 'items');
+    } else if (ef?.type === 'mirror') {
+      // Mirror — re-fire the last item played
+      if (!lastItemPlayed) {
+        addLog(`🪞 Mirror failed — no item has been played yet.`, 'items');
+        return;
+      }
+      const { item: mirroredItem } = lastItemPlayed;
+      const mef = mirroredItem.effect;
+      if (mef?.type === 'mirror' || mef?.type === 'nullify') {
+        addLog(`🪞 Mirror cannot copy Mirror or Nullify.`, 'items');
+        return;
+      }
+      // For enemy-targeted items, open enemy picker with mirrored item
+      const enemyTargetTypes = ['poisonVial','stunGrenade','attackDebuffItem','defenseDebuffItem','marked'];
+      const globalTypes = ['npcPlague','playerPlague','crownsFavor'];
+      const selfTypes = ['cleanse','fullCleanse','shieldWall','counterStrike','resurrect'];
+      if (enemyTargetTypes.includes(mef?.type)) {
+        setEnemyItemModal({ sourcePlayer: srcPlayer, item: { ...mirroredItem, id: `mirror_${Date.now()}` }, isMirror: true, originalItemId: item.id, mirrorSourcePlayerId: srcPlayer.id }); setEnemyTargetMode(null);
+        const freshSrc2 = players.find(p => String(p.id) === String(srcPlayer.id));
+        if (freshSrc2) updatePlayer(srcPlayer.id, { inventory: (freshSrc2.inventory || []).filter(it => it.id !== item.id) });
+      } else if (globalTypes.includes(mef?.type)) {
+        // Re-apply the global effect for the mirror user
+        const mDmgPerRound = mef.damagePerRound ?? mef.value ?? 2;
+        const mDuration = mef.duration || 3;
+        const poisonEntry = { type: 'poison', value: mDmgPerRound, duration: mDuration, permanent: false, sourcePlayerId: srcPlayer.id };
+        if (mef.type === 'npcPlague') {
+          setNpcs(prev => prev.map(n => n.active && !n.isDead ? { ...n, statusEffects: [...(n.statusEffects || []), poisonEntry] } : n));
+          addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — all active NPCs poisoned (${mDmgPerRound}hp×${mDuration}r)!`, 'items');
+        } else if (mef.type === 'playerPlague') {
+          players.forEach(p => {
+            if (String(p.id) === String(srcPlayer.id)) return;
+            const newCmdStats = { ...p.commanderStats, statusEffects: [...(p.commanderStats.statusEffects || []), poisonEntry] };
+            const newSubs = (p.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), poisonEntry] } : u);
+            updatePlayer(p.id, { commanderStats: newCmdStats, subUnits: newSubs });
+          });
+          addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — all enemy units poisoned (${mDmgPerRound}hp×${mDuration}r)!`, 'items');
+        } else if (mef.type === 'crownsFavor') {
+          const mBufDur = mef.duration || 1;
+          const buffEntry = { type: 'attackBuff', value: 1, duration: mBufDur, permanent: false };
+          const freshSrc = players.find(p => String(p.id) === String(srcPlayer.id));
+          if (freshSrc) {
+            const newCmd = { ...freshSrc.commanderStats, statusEffects: [...(freshSrc.commanderStats.statusEffects || []), buffEntry] };
+            const newSubs = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), buffEntry] } : u);
+            updatePlayer(freshSrc.id, { commanderStats: newCmd, subUnits: newSubs });
+          }
+          addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — faction gains +1 to all rolls for ${mBufDur} round(s)!`, 'items');
+        }
+        consume();
+      } else if (selfTypes.includes(mef?.type)) {
+        // Self-targeted items — apply to the mirror user's own units
+        const freshSrc = players.find(p => String(p.id) === String(srcPlayer.id));
+        if (freshSrc) {
+          const mDuration2 = mef.duration || 1;
+          const addEffect = (effects, entry) => [...(effects || []), entry];
+          if (mef.type === 'shieldWall') {
+            const entry = { type: 'shieldWall', shieldedPlayerId: srcPlayer.id, duration: mDuration2, permanent: false };
+            const newCmd = { ...freshSrc.commanderStats, statusEffects: addEffect(freshSrc.commanderStats.statusEffects, entry) };
+            const newSubs = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: addEffect(u.statusEffects, entry) } : u);
+            updatePlayer(freshSrc.id, { commanderStats: newCmd, subUnits: newSubs });
+            addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — Shield Wall active!`, 'items');
+          } else if (mef.type === 'counterStrike') {
+            const entry = { type: 'counterStrike', duration: mDuration2, permanent: false };
+            const newCmd = { ...freshSrc.commanderStats, statusEffects: addEffect(freshSrc.commanderStats.statusEffects, entry) };
+            const newSubs = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: addEffect(u.statusEffects, entry) } : u);
+            updatePlayer(freshSrc.id, { commanderStats: newCmd, subUnits: newSubs });
+            addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — Counter Strike active!`, 'items');
+          } else {
+            // cleanse, fullCleanse, resurrect — open the unit picker for the mirror user
+            addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — select a unit.`, 'items');
+          }
+        }
+        consume();
+      } else {
+        consume();
+        addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}"!`, 'items');
       }
     }
   };
@@ -1722,7 +657,17 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
     const sessionLabel = `Session ${new Date().toLocaleDateString()}`;
     archiveNPCsRef.current?.(sessionLabel);
     startNewSession(resetAllNPCs);
+    setTableAttack(null);
+    campaign.setCampaignTurnIndex(0, null);
+    campaign.setNpcsWhoActedThisRound([]);
+    campaign.setLastAggressors({});
+    setLastItemPlayed(null);
+    setDeathQueue([]);
     vp.resetLiveVPTrackers();
+    vp.setAwardShowcase(null);
+    vp.setVpCeremonyActive(false);
+    vp.setVpCeremonyFinished(false);
+    vp.setVpCeremonySession('');
     tokens.resetAllTokens();
     roundTimers.resetAllTimers();
   };
@@ -1735,11 +680,11 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
       const reader = new FileReader();
       reader.onload = (ev) => {
         try {
-          const state = JSON.parse(ev.target.result);
-          if (!state.players || !Array.isArray(state.players)) { alert('Invalid save file!'); return; }
+          const state = parseCampaignFile(ev.target.result);
           vp.handleEndSessionFromFile(state, file.name);
-        } catch { alert('Failed to read save file.'); }
+        } catch (err) { alert(err.message); }
       };
+      reader.onerror = () => alert('The save file could not be read.');
       reader.readAsText(file);
     };
     inp.click();
@@ -1749,6 +694,32 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
   return (
     <div style={styles.container}>
 
+      {isMultiplayer && <div style={{ color: colors.textSecondary, fontFamily: fonts.body, marginBottom: '0.5rem' }}>
+        <span role="status">{sync.status}</span>{' '}
+        {sync.canExport && <button onClick={saveGameToFile}>Export draft</button>}
+        {sync.conflict && <button onClick={sync.useServerCopy}>Use server copy</button>}
+        {sync.canRetry && <button type="button" onClick={sync.retry}>Retry save</button>}
+        {registrations.filter(reg => {
+          const existing = players.find(p => p.uid === reg.uid);
+          return !existing || (existing.isAbsent && reg.admissionId && reg.admissionId !== existing.admissionId);
+        }).map(reg => <div key={reg.uid}>
+          {reg.playerName || reg.commanderName} is waiting to join.{' '}
+          <button type="button" onClick={() => {
+            const existing = players.find(p => p.uid === reg.uid);
+            const roster = existing ? players.map(p => p === existing
+              ? { ...p, admissionId: reg.admissionId, isAbsent: false, isLeft: false, isManual: false } : p)
+              : appendLobbyPlayer(players, reg, gameMode, customModeSettings);
+            setPlayers(roster);
+            if (currentCampaignTurn) {
+              const index = campaign.buildTurnOrder(roster).findIndex(t => t.type === currentCampaignTurn.type && t.id === currentCampaignTurn.id);
+              if (index >= 0) campaign.setCampaignTurnIndex(index, currentCampaignTurn);
+            }
+          }}>Admit player</button>
+        </div>)}
+      </div>}
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.55rem' }}>
+        {hydrated && <TableDisplayControl state={campaignState} attack={tableAttack} />}
+      </div>
       {/* Header */}
       <div style={styles.header}>
         {/* Left: Round + Mode */}
@@ -1969,12 +940,7 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
                           updatePlayer(playerId, { commanderStats: { ...p.commanderStats, statusEffects: removeEffect(p.commanderStats.statusEffects || []) }, subUnits: (p.subUnits || []).map(u => ({ ...u, statusEffects: removeEffect(u.statusEffects || []) })) });
                           addLog('🚫 ' + p.playerName + ' used Nullify — ' + (effectTypeToRemove ? lastItemPlayed.item.name : 'last effect') + ' removed from all units!', 'items');
                         }}
-                        onUseGlobalItem={(srcPlayer, item) => {
-                          const ef = item.effect;
-                          const consume = () => { const freshSrc = players.find(p => String(p.id) === String(srcPlayer.id)); if (!freshSrc) return; const uses = item.effect?.uses ?? 1; const usesRemaining = item.effect?.usesRemaining ?? uses; if (uses === 0) return; if (usesRemaining <= 1) { updatePlayer(freshSrc.id, { inventory: (freshSrc.inventory || []).filter(it => it.id !== item.id) }); } else { updatePlayer(freshSrc.id, { inventory: (freshSrc.inventory || []).map(it => it.id !== item.id ? it : { ...it, effect: { ...it.effect, usesRemaining: usesRemaining - 1 } }) }); } };
-                          setLastItemPlayed({ item, sourcePlayerId: srcPlayer.id });
-                          if (ef?.type === 'npcPlague') { const dmgPerRound = ef.value || 2; const duration = ef.duration || 2; setNpcs(prev => prev.map(n => n.active && !n.isDead ? { ...n, statusEffects: [...(n.statusEffects || []), { type: 'poison', value: dmgPerRound, duration, permanent: false, sourcePlayerId: srcPlayer.id }] } : n)); consume(); addLog(`☠️ ${srcPlayer.playerName} unleashed NPC Plague! All active NPCs are poisoned (${dmgPerRound}hp×${duration}r).`, 'items'); }
-                        }}
+                        onUseGlobalItem={handleGlobalItem}
                       />
                     </div>
                   );
@@ -2049,122 +1015,7 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
                         const label = effectTypeToRemove ? lastItemPlayed.item.name : 'last effect';
                         addLog('🚫 ' + p.playerName + ' used Nullify — ' + label + ' removed from all units!', 'items');
                       }}
-                      onUseGlobalItem={(srcPlayer, item) => {
-                        const ef = item.effect;
-                        const dmgPerRound = ef.damagePerRound || 2;
-                        const duration = ef.duration || 3;
-                        const consume = () => {
-                          const freshSrc = players.find(p => String(p.id) === String(srcPlayer.id));
-                          if (!freshSrc) return;
-                          updatePlayer(srcPlayer.id, { inventory: (freshSrc.inventory || []).filter(it => it.id !== item.id) });
-                          setLastItemPlayed({ item, sourcePlayerId: srcPlayer.id });
-                        };
-                        if (ef?.type === 'npcPlague') {
-                          // Poison all active NPCs
-                          const poisonEntry = { type: 'poison', value: dmgPerRound, duration, permanent: false };
-                          setNpcs(prev => prev.map(n => n.active && !n.isDead ? { ...n, statusEffects: [...(n.statusEffects || []), poisonEntry] } : n));
-                          consume();
-                          addLog(`☠️ ${srcPlayer.playerName} unleashed NPC Plague! All active NPCs are poisoned (${dmgPerRound}hp×${duration}r).`, 'items');
-                        } else if (ef?.type === 'playerPlague') {
-                          // Poison all enemy players' units
-                          const poisonEntry = { type: 'poison', value: dmgPerRound, duration, permanent: false };
-                          players.forEach(p => {
-                            if (String(p.id) === String(srcPlayer.id)) return;
-                            const newCmdStats = { ...p.commanderStats, statusEffects: [...(p.commanderStats.statusEffects || []), poisonEntry] };
-                            const newSubs = (p.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), poisonEntry] } : u);
-                            updatePlayer(p.id, { commanderStats: newCmdStats, subUnits: newSubs });
-                          });
-                          consume();
-                          addLog(`☠️ ${srcPlayer.playerName} unleashed Player Plague! All enemy units are poisoned (${dmgPerRound}hp×${duration}r).`, 'items');
-                        } else if (ef?.type === 'crownsFavor') {
-                          const buffDuration = ef.duration || 1;
-                          const buffEntry = { type: 'attackBuff', value: 1, duration: buffDuration, permanent: false };
-                          const freshSrc = players.find(p => String(p.id) === String(srcPlayer.id));
-                          if (freshSrc) {
-                            const newCmdStats = { ...freshSrc.commanderStats, statusEffects: [...(freshSrc.commanderStats.statusEffects || []), buffEntry] };
-                            const newSubs = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), buffEntry] } : u);
-                            updatePlayer(freshSrc.id, { commanderStats: newCmdStats, subUnits: newSubs });
-                          }
-                          consume();
-                          addLog(`👑 Crown's Favor! ${srcPlayer.playerName}'s faction gains +1 to all rolls for ${buffDuration} round(s).`, 'items');
-                        } else if (ef?.type === 'mirror') {
-                          // Mirror — re-fire the last item played
-                          if (!lastItemPlayed) {
-                            addLog(`🪞 Mirror failed — no item has been played yet.`, 'items');
-                            return;
-                          }
-                          const { item: mirroredItem } = lastItemPlayed;
-                          const mef = mirroredItem.effect;
-                          if (mef?.type === 'mirror' || mef?.type === 'nullify') {
-                            addLog(`🪞 Mirror cannot copy Mirror or Nullify.`, 'items');
-                            return;
-                          }
-                          // For enemy-targeted items, open enemy picker with mirrored item
-                          const enemyTargetTypes = ['poisonVial','stunGrenade','attackDebuffItem','defenseDebuffItem','marked'];
-                          const globalTypes = ['npcPlague','playerPlague','crownsFavor'];
-                          const selfTypes = ['cleanse','fullCleanse','shieldWall','counterStrike','resurrect'];
-                          if (enemyTargetTypes.includes(mef?.type)) {
-                            setEnemyItemModal({ sourcePlayer: srcPlayer, item: { ...mirroredItem, id: `mirror_${Date.now()}` }, isMirror: true, originalItemId: item.id, mirrorSourcePlayerId: srcPlayer.id }); setEnemyTargetMode(null);
-                            const freshSrc2 = players.find(p => String(p.id) === String(srcPlayer.id));
-                            if (freshSrc2) updatePlayer(srcPlayer.id, { inventory: (freshSrc2.inventory || []).filter(it => it.id !== item.id) });
-                          } else if (globalTypes.includes(mef?.type)) {
-                            // Re-apply the global effect for the mirror user
-                            const mDmgPerRound = mef.damagePerRound || 2;
-                            const mDuration = mef.duration || 3;
-                            const poisonEntry = { type: 'poison', value: mDmgPerRound, duration: mDuration, permanent: false };
-                            if (mef.type === 'npcPlague') {
-                              setNpcs(prev => prev.map(n => n.active && !n.isDead ? { ...n, statusEffects: [...(n.statusEffects || []), poisonEntry] } : n));
-                              addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — all active NPCs poisoned (${mDmgPerRound}hp×${mDuration}r)!`, 'items');
-                            } else if (mef.type === 'playerPlague') {
-                              players.forEach(p => {
-                                if (String(p.id) === String(srcPlayer.id)) return;
-                                const newCmdStats = { ...p.commanderStats, statusEffects: [...(p.commanderStats.statusEffects || []), poisonEntry] };
-                                const newSubs = (p.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), poisonEntry] } : u);
-                                updatePlayer(p.id, { commanderStats: newCmdStats, subUnits: newSubs });
-                              });
-                              addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — all enemy units poisoned (${mDmgPerRound}hp×${mDuration}r)!`, 'items');
-                            } else if (mef.type === 'crownsFavor') {
-                              const mBufDur = mef.duration || 1;
-                              const buffEntry = { type: 'attackBuff', value: 1, duration: mBufDur, permanent: false };
-                              const freshSrc = players.find(p => String(p.id) === String(srcPlayer.id));
-                              if (freshSrc) {
-                                const newCmd = { ...freshSrc.commanderStats, statusEffects: [...(freshSrc.commanderStats.statusEffects || []), buffEntry] };
-                                const newSubs = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: [...(u.statusEffects || []), buffEntry] } : u);
-                                updatePlayer(freshSrc.id, { commanderStats: newCmd, subUnits: newSubs });
-                              }
-                              addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — faction gains +1 to all rolls for ${mBufDur} round(s)!`, 'items');
-                            }
-                            consume();
-                          } else if (selfTypes.includes(mef?.type)) {
-                            // Self-targeted items — apply to the mirror user's own units
-                            const freshSrc = players.find(p => String(p.id) === String(srcPlayer.id));
-                            if (freshSrc) {
-                              const mDuration2 = mef.duration || 1;
-                              const addEffect = (effects, entry) => [...(effects || []), entry];
-                              if (mef.type === 'shieldWall') {
-                                const entry = { type: 'shieldWall', shieldedPlayerId: srcPlayer.id, duration: mDuration2, permanent: false };
-                                const newCmd = { ...freshSrc.commanderStats, statusEffects: addEffect(freshSrc.commanderStats.statusEffects, entry) };
-                                const newSubs = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: addEffect(u.statusEffects, entry) } : u);
-                                updatePlayer(freshSrc.id, { commanderStats: newCmd, subUnits: newSubs });
-                                addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — Shield Wall active!`, 'items');
-                              } else if (mef.type === 'counterStrike') {
-                                const entry = { type: 'counterStrike', duration: mDuration2, permanent: false };
-                                const newCmd = { ...freshSrc.commanderStats, statusEffects: addEffect(freshSrc.commanderStats.statusEffects, entry) };
-                                const newSubs = (freshSrc.subUnits || []).map(u => u.hp > 0 ? { ...u, statusEffects: addEffect(u.statusEffects, entry) } : u);
-                                updatePlayer(freshSrc.id, { commanderStats: newCmd, subUnits: newSubs });
-                                addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — Counter Strike active!`, 'items');
-                              } else {
-                                // cleanse, fullCleanse, resurrect — open the unit picker for the mirror user
-                                addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}" — select a unit.`, 'items');
-                              }
-                            }
-                            consume();
-                          } else {
-                            consume();
-                            addLog(`🪞 ${srcPlayer.playerName} mirrored "${mirroredItem.name}"!`, 'items');
-                          }
-                        }
-                      }}
+                      onUseGlobalItem={handleGlobalItem}
                     />
                   </div>
                 );
@@ -2318,16 +1169,16 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
                     )}
                     <button onClick={saveGameToFile} style={settingsBtn('rgba(34,197,94,0.1)', 'rgba(34,197,94,0.35)', '#86efac')}>💾 Save Game</button>
                     <button onClick={loadGameFromFile} style={settingsBtn('rgba(99,102,241,0.1)', 'rgba(99,102,241,0.35)', '#a5b4fc')}>📂 Load Game</button>
-                    <div style={{ borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '0.5rem', marginTop: '0.25rem' }}>
+                    {!isMultiplayer && <div style={{ borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: '0.5rem', marginTop: '0.25rem' }}>
                       <button onClick={() => {
                         if (!window.confirm('Hard reset the entire app?\n\nThis will wipe all players, NPCs, loot, sessions, VP history, timers, tokens, and past session archives. This cannot be undone.')) return;
-                        const clearEmpty = ['bt_roundTimers','bt_commanderTokens','bt_npcs','bt_chests','bt_pastSessionNPCs','bt_pastSessionChests'];
-                        const clearRemove = ['bt_players','bt_round','bt_log','bt_gameMode','bt_customSettings','bt_playerIndex','bt_gameStarted','bt_lootPool','bt_vpStats','bt_sessionCount','bt_tokensEnabled','bt_archivedLoot'];
-                        clearEmpty.forEach(k => { try { localStorage.setItem(k, '[]'); } catch {} });
-                        clearRemove.forEach(k => { try { localStorage.removeItem(k); } catch {} });
+                        const clearEmpty = ['bt_pendingDeathLoot','bt_roundTimers','bt_commanderTokens','bt_npcs','bt_chests','bt_pastSessionNPCs','bt_pastSessionChests'];
+                        const clearRemove = ['bt_campaignSave','bt_players','bt_round','bt_log','bt_gameMode','bt_customSettings','bt_playerIndex','bt_gameStarted','bt_lootPool','bt_vpStats','bt_sessionCount','bt_tokensEnabled','bt_archivedLoot'];
+                        clearEmpty.forEach(k => { try { storage.setItem(k, '[]'); } catch (err) { console.warn('Could not persist this change:', err); } });
+                        clearRemove.forEach(k => { try { storage.removeItem(k); } catch (err) { console.warn('Could not persist this change:', err); } });
                         window.location.reload();
                       }} style={settingsBtn('rgba(239,68,68,0.08)', 'rgba(239,68,68,0.3)', '#fca5a5')}>⚠️ Hard Reset App</button>
-                    </div>
+                    </div>}
                   </div>
                 )}
               </div>
@@ -2346,7 +1197,6 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
             data={calculatorData} players={players} npcs={activeNPCs}
             onClose={closeCalculator}
             onProceedToDistribution={(data) => {
-              campaign.handlePlayerAttackNPC(data);
               setCalculatorData(data);
               setShowDamageDistribution(true);
               closeCalculatorKeepDistribution();
@@ -2355,7 +1205,13 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
             firstStrike={attacker?.firstStrike === true}
             onUpdatePlayer={updatePlayer}
             onAddLog={addLog}
-            onEndTurn={isCampaign ? campaign.endCampaignTurn : endTurn}
+            onEndTurn={() => {
+              const actor = players.find(p => p.id === calculatorData.attackerId && !p.isAbsent);
+              announceAttack(actor?.playerName, calculatorData.action, ['Damage negated']);
+              if (calculatorData.requestId) acknowledgeWithSave(calculatorData.requestId);
+              if (isCampaign) campaign.endCampaignTurn();
+              else endTurn();
+            }}
           />
         );
       })()}
@@ -2369,117 +1225,48 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
             const calc       = calculatorData;
             const attackerId = calc?.attackerId;
 
-            // ── Pre-compute which units will die and how before any state changes ──
-            const pvpTargets = new Set(
-              (calc?.targetSquadMembers||[])
-                .filter(t => !t.isNPC && (damageDistribution[`${t.playerId}-${t.unitType}`]||0) > 0)
-                .map(t => `${t.playerId}-${t.unitType}`)
-            );
-
-            // Snapshot deaths: { steal: [{attackerId, attackerUnitType, victimPlayerId, unitType}], drop: [{unitLabel, items, playerId}] }
-            const pendingSteal = [];
-            const pendingDrop  = [];
-
-            players.forEach(origP => {
-              if (origP.id === attackerId) return;
-              if (origP.isAbsent) return;
-              const dmgKey = (unitType) => damageDistribution[`${origP.id}-${unitType}`] || 0;
-
-              // Commander
-              if (!origP.commanderStats?.isDead) {
-                const dmg = dmgKey('commander');
-                if (origP.commanderStats.hp > 0 && origP.commanderStats.hp - dmg <= 0) {
-                  const wasTargeted = pvpTargets.has(`${origP.id}-commander`);
-                  const cmdItems = (origP.inventory||[]).filter(it => it.heldBy === 'commander');
-                  if (wasTargeted && cmdItems.length > 0) {
-                    pendingSteal.push({ attackerId, attackerUnitType: calc?.attackingUnitType||'commander', unitLabel: origP.commanderStats?.customName||origP.commander||'Commander', victimPlayerId: origP.id, unitType: 'commander', victimItems: cmdItems, victimPlayer: origP });
-                  } else if (!wasTargeted && cmdItems.length > 0) {
-                    pendingDrop.push({ unitLabel: origP.commanderStats?.customName||origP.commander||'Commander', playerName: origP.playerName, items: cmdItems, playerId: origP.id });
-                  }
-                }
+            applyDamage((updatedPlayers, hits, npcHits) => {
+              setPlayers(updatedPlayers);
+              campaign.handlePlayerAttackNPC(calc);
+              if (calc.requestId) acknowledgeWithSave(calc.requestId);
+              const attacker = updatedPlayers.find(p => String(p.id) === String(attackerId));
+              const impacts = hits.flatMap(hit => {
+                const target = updatedPlayers.find(p => p.id === hit.targetId && !p.isAbsent);
+                return target && hit.damage ? [unitDisplayLabel(target, hit.unitType) + ' −' + hit.damage + ' HP'] : [];
+              });
+              for (const { npc, damage } of npcHits) {
+                if (npc.active && damage) impacts.push(npc.name + ' −' + damage + ' HP');
               }
-
-              // Squad units
-              (origP.subUnits||[]).forEach((u, i) => {
-                const unitType = i===0?'special':`soldier${i}`;
-                const dmg = dmgKey(unitType);
-                if (u.hp > 0 && u.hp - dmg <= 0) {
-                  const wasTargeted = pvpTargets.has(`${origP.id}-${unitType}`);
-                  const unitItems = (origP.inventory||[]).filter(it => it.heldBy === unitType);
-                  if (wasTargeted && unitItems.length > 0) {
-                    pendingSteal.push({ attackerId, attackerUnitType: calc?.attackingUnitType||'commander', unitLabel: u.name?.trim()||(i===0?'Special':`Soldier ${i}`), victimPlayerId: origP.id, unitType, victimItems: unitItems, victimPlayer: origP });
-                  } else if (!wasTargeted && unitItems.length > 0) {
-                    pendingDrop.push({ unitLabel: u.name?.trim()||(i===0?'Special':`Soldier ${i}`), playerName: origP.playerName, items: unitItems, playerId: origP.id });
-                  }
-                }
-              });
-            });
-
-            // VP tracking
-            if (attackerId) {
-              const anyDmg = (calc?.targetSquadMembers||[]).some(t => {
-                const key = t.isNPC ? `npc-${t.npcId}` : `${t.playerId}-${t.unitType}`;
-                return (damageDistribution[key]||0) > 0;
-              });
-              if (anyDmg) {
-                // Warmonger: count completed attacks that deal real damage
-                vp.trackVP(attackerId, 'warmonger', 1);
+              if (attacker && !attacker.isAbsent) announceAttack(attacker.playerName, calc.action, impacts);
+              const deaths = [];
+              for (const hit of hits) {
+                vp.trackVP(hit.sourceId, 'pvpDamage', hit.damage);
+                vp.trackVP(hit.targetId, 'damageTaken', hit.damage);
+                if (!hit.killed) continue;
+                const victim = updatedPlayers.find(p => p.id === hit.targetId);
+                const items = victim.inventory.filter(it => it.heldBy === hit.unitType);
+                if (items.length) deaths.push({ unitLabel: loot.unitNameByType(victim, hit.unitType),
+                  playerName: victim.playerName, items, playerId: victim.id, victimUnitType: hit.unitType,
+                  attackerId: updatedPlayers.find(p => String(p.id) === String(hit.sourceId))?.id ?? null,
+                  attackerUnitType: hit.sourceUnit });
+              }
+              if (deaths.length) setDeathQueue(queue => [...queue, ...deaths]);
+              if (attacker && (hits.some(h => !h.reflected) || npcHits.some(h => h.damage > 0))) {
+                vp.trackVP(attacker.id, 'warmonger', 1);
                 if (!vp.firstBloodAwarded) {
-                  vp.trackVP(attackerId, 'firstBlood', 1);
+                  vp.trackVP(attacker.id, 'firstBlood', 1);
                   vp.setFirstBloodAwarded(true);
-                  addLog(`🩸 First Blood! ${players.find(p=>p.id===attackerId)?.playerName||'Unknown'} draws first!`, 'vp');
+                  addLog(`🩸 First Blood! ${attacker.playerName} draws first!`, 'vp');
                 }
               }
-              calc?.targetSquadMembers?.forEach(target => {
-                if (target.isNPC) return;
-                const dmg = damageDistribution[`${target.playerId}-${target.unitType}`]||0;
-                if (dmg > 0) { vp.trackVP(attackerId,'pvpDamage',dmg); vp.trackVP(target.playerId,'damageTaken',dmg); }
-              });
-            }
+              for (const { npc, damage } of npcHits) {
+                campaign.lastAttackerIdRef.current = attackerId;
 
-            // Close modal and apply HP changes
-            setShowDamageDistribution(false);
-            applyDamage((updatedPlayers) => {
-              updatedPlayers.forEach(p => updatePlayer(p.id, p));
-
-              // Trigger loot modals after HP state has been committed
-              setTimeout(() => {
-                if (pendingSteal.length > 0) {
-                  const s = pendingSteal[0];
-                  setPvpDeathModalRef.current({
-                    unitLabel: s.unitLabel,
-                    playerName: s.victimPlayer.playerName,
-                    items: s.victimItems,
-                    playerId: s.victimPlayer.id,
-                    victimUnitType: s.unitType,
-                    attackerPlayer: players.find(p => p.id === s.attackerId) || s.victimPlayer,
-                    attackerUnitType: s.attackerUnitType,
-                  });
-                } else if (pendingDrop.length > 0) {
-                  setDeathLootModalRef.current(pendingDrop[0]);
+                if (damage > 0) {
+                  applyDamageToNPC(npc.id, damage, attacker?.playerName, loot.unitNameByType(attacker, calc.attackingUnitType), attackerId);
+                  vp.trackVP(attackerId, 'npcDamage', damage);
                 }
-              }, 50);
-
-              if (calc?.targetSquadMembers) {
-                const atk = players.find(p=>p.id===calc?.attackerId);
-                calc.targetSquadMembers.forEach(t => {
-                  if (!t.isNPC) return;
-                  const dmg = (distributionOverride||damageDistribution)[`npc-${t.npcId}`]||0;
-                  // Check synchronously if this hit will kill the NPC
-                  const npcSnapshot = getNPCById(t.npcId);
-                  const willDie = npcSnapshot && (npcSnapshot.hp - dmg) <= 0;
-                  if (dmg > 0) {
-                    campaign.lastAttackerIdRef.current = calc?.attackerId??null;
-                    lastAttackerIdRef.current = calc?.attackerId??null;
-                    applyDamageToNPC(t.npcId, dmg, atk?.playerName||'Unknown', loot.unitNameByType(atk, calc?.attackingUnitType||'commander'), `Round ${currentRound}`);
-                    if (calc?.attackerId) vp.trackVP(calc.attackerId,'npcDamage',dmg);
-                  }
-                  // Only rebuttal if NPC survives this hit
-                  if (!willDie) {
-                    const attackingUnitType = calc?.attackingUnitType || 'commander';
-                    campaign.openRebuttal(t.npcId, calc?.attackerId, [attackingUnitType]);
-                  }
-                });
+                if (npc.hp > damage) campaign.openRebuttal(npc.id, attackerId, [calc.attackingUnitType || 'commander']);
               }
             }, distributionOverride, (data) => {
               addLog(`🛡️ The Guy took ${data.damage}hp damage for ${data.playerName}!`, 'combat');
@@ -2741,7 +1528,7 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
               <button
-                onClick={() => handleDenyItemRequest(firstItemRequest)}
+                onClick={() => handleDenyRequest(firstItemRequest)}
                 style={{ padding: '0.85rem', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.35)', borderRadius: '10px', color: '#fca5a5', cursor: 'pointer', fontFamily: fonts.body, fontWeight: '800', fontSize: '0.88rem' }}
               >
                 ✕ Deny
@@ -3042,14 +1829,16 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
               <button
-                onClick={() => handleDenyItemRequest(firstEndTurnRequest)}
+                onClick={() => handleDenyRequest(firstEndTurnRequest)}
                 style={{ padding: '0.85rem', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.35)', borderRadius: '10px', color: '#fca5a5', cursor: 'pointer', fontFamily: fonts.body, fontWeight: '800', fontSize: '0.88rem' }}
               >✕ Deny</button>
               <button
                 onClick={() => {
-                  resolvePendingRequest(lobbyCode, firstEndTurnRequest.reqId);
+                  acknowledgeWithSave(firstEndTurnRequest.reqId);
+                  if (!currentPlayer || String(firstEndTurnRequest.playerId) !== String(currentPlayer.id)) return;
                   addLog(`⏭️ ${firstEndTurnRequest.playerName} ended their turn.`, 'system');
-                  campaign.endCampaignTurn();
+                  if (isCampaign) campaign.endCampaignTurn();
+                  else endTurn();
                 }}
                 style={{ padding: '0.85rem', background: 'linear-gradient(135deg,rgba(16,185,129,0.2),rgba(5,150,105,0.2))', border: '1px solid rgba(16,185,129,0.4)', borderRadius: '10px', color: '#6ee7b7', cursor: 'pointer', fontFamily: fonts.body, fontWeight: '800', fontSize: '0.88rem' }}
               >✓ Approve</button>
@@ -3058,7 +1847,7 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
         </div>
       )}
 
-      {loot.npcLootClaim   && <NpcLootModal npc={loot.npcLootClaim.npc} player={loot.npcLootClaim.player} players={players} onConfirm={loot.handleConfirmNpcLoot} onClose={() => loot.setNpcLootClaim(null)} />}
+      {loot.npcLootClaim   && <NpcLootModal key={loot.npcLootClaim.npc.id} npc={loot.npcLootClaim.npc} player={loot.npcLootClaim.player} players={players} onConfirm={loot.handleConfirmNpcLoot} onClose={() => loot.setNpcLootClaim(null)} />}
       {loot.chestLootClaim && <NpcLootModal npc={{ name:'📦 Chest Loot', lootTable: loot.chestLootClaim.items }} player={loot.chestLootClaim.player} players={players} onConfirm={loot.handleConfirmChestLoot} onClose={() => loot.setChestLootClaim(null)} />}
       {loot.stealModal     && <StealLootModal {...loot.stealModal} onConfirm={loot.handleConfirmSteal} onClose={() => loot.setStealModal(null)} />}
       {loot.destroyModal   && <DestroyItemModal {...loot.destroyModal} allPlayers={loot.destroyModal.allPlayers||players} onConfirm={loot.handleConfirmDestroy} onClose={() => loot.setDestroyModal(null)} />}
@@ -3077,6 +1866,7 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
         <NPCCalculator
           npcAttackData={campaign.npcAttackData} players={players} npcs={npcs}
           onClose={campaign.closeNPCCalculator}
+          onNegated={() => announceNPCAttack(campaign.npcAttackData, ['Damage negated'])}
           onUpdatePlayer={updatePlayer}
           onAddLog={addLog}
           onCreateTimer={roundTimers.createTimer}
@@ -3095,7 +1885,16 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
           players={players} npcs={[]}
           damageDistribution={campaign.npcDamageDistribution}
           onUpdateDistribution={(key, val) => campaign.setNpcDamageDistribution(prev => ({ ...prev, [key]: val }))}
-          onApply={campaign.applyNPCDamage}
+          onApply={distribution => {
+            const data = campaign.npcAttackData;
+            const damage = campaign.applyNPCDamage(distribution);
+            const impacts = data.targetSquadMembers.flatMap(t => {
+              const player = players.find(p => String(p.id) === String(t.playerId) && !p.isAbsent);
+              const lost = damage?.[`${t.playerId}-${t.unitType}`];
+              return player && lost ? [unitDisplayLabel(player, t.unitType) + ' −' + lost + ' HP'] : [];
+            });
+            announceNPCAttack(data, impacts);
+          }}
           onClose={() => campaign.setShowNPCDamageDistribution(false)}
         />
       )}
@@ -3168,7 +1967,7 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
               const droppedIds = new Set(deathLootModal.items.map(it => it.id));
               const p = players.find(pl => pl.id === deathLootModal.playerId);
               if (p) updatePlayer(p.id, { inventory: (p.inventory||[]).filter(it => !droppedIds.has(it.id)) });
-              setDeathLootModal(null);
+              nextCasualty();
             }} style={{ width: '100%', padding: '0.75rem', background: colors.redSubtle, border: `1px solid ${colors.red}`, color: '#fecaca', borderRadius: '8px', cursor: 'pointer', fontFamily: fonts.body, fontWeight: '800', fontSize: '0.9rem' }}>
               ✓ Acknowledged — Remove from Inventory
             </button>
@@ -3179,40 +1978,39 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
       {/* ── Player killed player unit — take or drop ── */}
       {pvpDeathModal && (
         <PvPDeathModal
+          key={JSON.stringify([casualty.playerId, casualty.victimUnitType])}
           {...pvpDeathModal}
-          attackerPlayer={players.find(p => p.id === pvpDeathModal.attackerPlayer?.id) || pvpDeathModal.attackerPlayer}
+          attackerPlayer={looter}
           onConfirm={(takenItems, droppedItems) => {
-            const { items, playerId, attackerPlayer, unitLabel, playerName } = pvpDeathModal;
+            const { items, playerId, unitLabel, playerName } = pvpDeathModal;
             const allIds = new Set(items.map(it => it.id));
             const victim = players.find(p => String(p.id) === String(playerId));
             if (victim) updatePlayer(victim.id, { inventory: (victim.inventory||[]).filter(it => !allIds.has(it.id)) });
-            if (takenItems.length > 0) {
-              const freshAtk = players.find(p => p.id === attackerPlayer?.id);
-              if (freshAtk) {
-                // Each takenItem has { unitType, droppedItemId } in its selection
-                // Remove any swapped-out items first, then add taken items with correct heldBy
-                let newInv = [...(freshAtk.inventory||[])];
-                takenItems.forEach(it => {
-                  if (it.droppedItemId) newInv = newInv.filter(inv => inv.id !== it.droppedItemId);
-                  newInv.push({ ...it, heldBy: it.unitType || attackerPlayer?.attackerUnitType });
-                  addLog(`⚔️ ${freshAtk.playerName}'s ${loot.unitNameByType(freshAtk, it.unitType)} took "${it.name}" from ${playerName}'s ${unitLabel}`, 'items');
-                });
-                updatePlayer(freshAtk.id, { inventory: newInv });
+            if (takenItems.length) {
+              const swaps = new Set(takenItems.map(it => it.droppedItemId).filter(id => id != null));
+              const inventory = looter.inventory.filter(it => !swaps.has(it.id));
+              for (const { unitType, droppedItemId: _dropped, ...item } of takenItems) {
+                // A legacy loot template can also be present in the attacker's inventory.
+                let id = item.id;
+                while (inventory.some(it => it.id === id)) id = 'copy_' + id;
+                inventory.push({ ...item, id, heldBy: unitType });
+                addLog(`⚔️ ${looter.playerName}'s ${loot.unitNameByType(looter, unitType)} took "${item.name}" from ${playerName}'s ${unitLabel}`, 'items');
               }
+              updatePlayer(looter.id, { inventory });
             }
             droppedItems.forEach(it => addLog(`🗺️ "${it.name}" dropped on the map by ${playerName}'s ${unitLabel}`), 'items');
-            setPvpDeathModal(null);
+            nextCasualty();
           }}
-          onClose={() => setPvpDeathModal(null)}
+
         />
       )}
 
 
       {/* ── Enemy Item Targeting Modal ── */}
       {enemyItemModal && (() => {
-        const { sourcePlayer, item, isMirror, originalItemId } = enemyItemModal;
+        const { sourcePlayer, item, isMirror } = enemyItemModal;
         const ef = item.effect;
-        const dmgPerRound = ef.damagePerRound || 2;
+        const dmgPerRound = ef.damagePerRound ?? ef.value ?? 2;
         const duration = ef.duration || 1;
         const debuffVal = ef.debuffValue || 2;
 
@@ -3238,6 +2036,7 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
           else if (ef.type === 'defenseDebuffItem')  statusEntry = { type: 'defenseDebuff', value: debuffVal, duration, permanent: false };
           else if (ef.type === 'marked')             statusEntry = { type: 'marked', duration, permanent: false };
           if (!statusEntry) return;
+          statusEntry.sourcePlayerId = sourcePlayer.id;
           if (unitType === 'commander') {
             updatePlayer(target.id, { commanderStats: { ...target.commanderStats, statusEffects: [...(target.commanderStats.statusEffects || []), statusEntry] } });
           } else {
@@ -3258,6 +2057,7 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
           else if (ef.type === 'defenseDebuffItem')  statusEntry = { type: 'defenseDebuff', value: debuffVal, duration, permanent: false };
           else if (ef.type === 'marked')             statusEntry = { type: 'marked', duration, permanent: false };
           if (!statusEntry) return;
+          statusEntry.sourcePlayerId = sourcePlayer.id;
           setNpcs(prev => prev.map(n => n.id === npcId ? { ...n, statusEffects: [...(n.statusEffects || []), statusEntry] } : n));
           const npc = npcs.find(n => n.id === npcId);
           consume();
@@ -3395,4 +2195,8 @@ const HPCounter = ({ lobbyCode = null, gmUid = null, isMultiplayer = false, init
   );
 };
 
-export default HPCounter;
+export default function CampaignTracker(props) {
+  const code = props.isMultiplayer ? props.lobbyCode : null;
+  const storage = React.useMemo(() => code ? lobbyStorage(code) : null, [code]);
+  return <CampaignStorage.Provider value={storage}><HPCounter key={code} {...props} /></CampaignStorage.Provider>;
+}

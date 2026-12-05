@@ -7,16 +7,16 @@ const useTypewriter = (text, speed = 45, startDelay = 600) => {
   React.useEffect(() => {
     setDisplayed('');
     let i = 0;
+    let tick;
     const start = setTimeout(() => {
-      const tick = setInterval(() => {
+      tick = setInterval(() => {
         i++;
         setDisplayed(text.slice(0, i));
         if (i >= text.length) clearInterval(tick);
       }, speed);
-      return () => clearInterval(tick);
     }, startDelay);
-    return () => clearTimeout(start);
-  }, [text]);
+    return () => { clearTimeout(start); clearInterval(tick); };
+  }, [text, speed, startDelay]);
   return displayed;
 };
 
@@ -45,7 +45,7 @@ const EMBERS = [
 ];
 
 // ── Main component ─────────────────────────────────────────────────────────
-const HomeScreen = ({ onCreateLobby, onJoinLobby, onLoadGame, onPlayOffline, joinError = '', joining = false }) => {
+const HomeScreen = ({ onCreateLobby, onJoinLobby, continueCode, onContinue, onLoadGame, onPlayOffline, joinError = '', joining = false }) => {
   const [joinMode,  setJoinMode]  = React.useState(false);
   const [lobbyCode, setLobbyCode] = React.useState('');
   const [error,     setError]     = React.useState('');
@@ -59,6 +59,7 @@ const HomeScreen = ({ onCreateLobby, onJoinLobby, onLoadGame, onPlayOffline, joi
   }, []);
 
   const handleJoin = () => {
+    if (joining) return;
     const code = lobbyCode.trim().toUpperCase();
     if (code.length < 4) { setError('Please enter a valid lobby code.'); return; }
     setError('');
@@ -153,6 +154,10 @@ const HomeScreen = ({ onCreateLobby, onJoinLobby, onLoadGame, onPlayOffline, joi
             </div>
 
             {/* Create */}
+            {continueCode && <button type="button" onClick={onContinue}
+              style={{ ...btnStyle, color: colors.gold, background: 'transparent', border: '1px solid currentColor', marginBottom: '0.8rem' }}>
+              Continue {continueCode}
+            </button>}
             <button onClick={onCreateLobby} className="hs-btn hs-red" style={{ ...btnStyle, ...btnEntrance(1), background: 'linear-gradient(135deg, #7c1d1d, #6b1a1a)', border: '2px solid #ef4444', color: '#fecaca', boxShadow: '0 4px 18px rgba(239,68,68,0.18)', marginBottom: '0.8rem' }}>
               <span style={{ fontSize: '1rem' }}>👑 Create Lobby</span>
               <span style={subLabel}>Start a new session as Game Master</span>
@@ -186,11 +191,12 @@ const HomeScreen = ({ onCreateLobby, onJoinLobby, onLoadGame, onPlayOffline, joi
         ) : (
           <>
             <div style={{ color: colors.textMuted, fontSize: '0.78rem', letterSpacing: '0.1em', textTransform: 'uppercase', textAlign: 'center', marginBottom: '1.5rem' }}>
-              Enter Lobby Code
+              Join as a player
             </div>
 
             <input
               autoFocus
+              disabled={joining}
               value={lobbyCode}
               onChange={e => { setLobbyCode(e.target.value.toUpperCase()); setError(''); }}
               onKeyDown={e => e.key === 'Enter' && handleJoin()}
@@ -218,7 +224,7 @@ const HomeScreen = ({ onCreateLobby, onJoinLobby, onLoadGame, onPlayOffline, joi
               {joining ? '⏳ Verifying...' : '🎮 Join Session'}
             </button>
 
-            <button onClick={() => { setJoinMode(false); setLobbyCode(''); setError(''); }}
+            <button disabled={joining} onClick={() => { setJoinMode(false); setLobbyCode(''); setError(''); }}
               style={{ width: '100%', padding: '0.7rem', background: 'transparent', border: 'none', color: colors.textFaint, cursor: 'pointer', fontFamily: fonts.body, fontSize: '0.8rem' }}>
               ← Back
             </button>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { colors, fonts, surfaces, borders } from '../theme';
+import { colors, fonts } from '../theme';
 
 const NAV_ITEMS = [
   { id: 'players', label: 'Players', icon: '👥', color: colors.blueLight,   activeBg: 'rgba(30,64,175,0.5)',  activeBorder: colors.blue   },
@@ -23,7 +23,7 @@ const NAV_ITEMS = [
  *   activeNPCsCount    — badge count for NPC tab
  *   unopenedChestCount — badge count for Chests tab
  */
-const DMSidebar = ({ activePanel, setActivePanel, activeNPCsCount = 0, unopenedChestCount = 0, activeTimersCount = 0, activeRoomsCount = 0 }) => {
+const DMSidebar = ({ activePanel, setActivePanel, activeNPCsCount = 0, unopenedChestCount = 0, activeTimersCount = 0 }) => {
   const [isMobile, setIsMobile] = React.useState(
     () => typeof window !== 'undefined' && window.innerWidth < 768
   );

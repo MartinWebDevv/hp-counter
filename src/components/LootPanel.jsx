@@ -1,6 +1,7 @@
+import { useCampaignStorage } from '../utils/campaignStorage';
 import React, { useState } from 'react';
-import { colors, surfaces, borders, fonts, btn, tierColors, inputStyle as themeInput, selectStyle as themeSelect } from '../theme';
-import { getSlotCount, getHeldCount, unitIsFull } from './lootUtils';
+import { colors, surfaces, borders, fonts } from '../theme';
+import { unitIsFull, usesItemSlot } from './lootUtils';
 
 
 
@@ -93,11 +94,11 @@ const ItemCreator = ({ onSave, onCancel, initialItem = null }) => {
   }));
 
   const isQuest = item.tag === 'quest';
-  const currentTag = ITEM_TAGS.find(t => t.value === item.tag) || ITEM_TAGS[0];
+
 
   const needsValue = ['attackBonus', 'defenseBonus', 'heal', 'maxHP'].includes(item.effect.type);
-  const isDestroyItem = item.effect.type === 'destroyItem';
-  const isExtraSlot = item.effect.type === 'extraSlot';
+
+
   const noUseTypes  = ['manual','extraSlot','key','destroyItem','cleanse','fullCleanse',
                         'poisonVial','stunGrenade','shieldWall','attackDebuffItem','defenseDebuffItem',
                         'counterStrike','npcPlague','playerPlague','crownsFavor','resurrect','marked','nullify','mirror','theGuy'];
@@ -286,8 +287,8 @@ const GiveModal = ({ item, players, onConfirm, onClose }) => {
   const [swapItemId, setSwapItemId] = useState(null);
 
   const player = players.find(p => String(p.id) === String(selectedPlayerId));
-  const isSwap = !!(selectedUnitType && !item.isQuestItem && player && unitIsFull(player, selectedUnitType));
-  const heldItems = isSwap ? (player.inventory || []).filter(it => it.heldBy === selectedUnitType && !it.isQuestItem) : [];
+  const isSwap = !!(selectedUnitType && usesItemSlot(item) && player && unitIsFull(player, selectedUnitType));
+  const heldItems = isSwap ? (player.inventory || []).filter(it => it.heldBy === selectedUnitType && usesItemSlot(it)) : [];
   const canConfirm = selectedPlayerId && selectedUnitType && (!isSwap || !!swapItemId);
 
   return (
@@ -334,7 +335,7 @@ const GiveModal = ({ item, players, onConfirm, onClose }) => {
               <label style={labelStyle}>Assign to Unit</label>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', marginBottom: '0.75rem' }}>
                 {allUnits.map(({ unitType: ut, label }) => {
-                  const full = !item.isQuestItem && unitIsFull(player, ut);
+                  const full = usesItemSlot(item) && unitIsFull(player, ut);
                   const selected = selectedUnitType === ut;
                   return (
                     <div key={ut} onClick={() => { setSelectedUnitType(ut); setSwapItemId(null); }} style={{
@@ -520,19 +521,20 @@ const LootItemCard = ({ item, players, onGive, onDelete, onArchive, onEdit }) =>
 // ── Main LootPanel ────────────────────────────────────────────────────────────
 
 const LootPanel = ({ players, lootPool = [], setLootPool, onGiveItem }) => {
+  const storage = useCampaignStorage();
   const [showCreator, setShowCreator] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   const [filterTier, setFilterTier] = useState('All');
   const [search, setSearch] = useState('');
   const [archivedItems, setArchivedItems] = useState(() => {
-    try { const s = localStorage.getItem('bt_archivedLoot'); return s ? JSON.parse(s) : []; }
+    try { const s = storage.getItem('bt_archivedLoot'); return s ? JSON.parse(s) : []; }
     catch { return []; }
   });
 
   // Persist archived items across sessions
   React.useEffect(() => {
-    try { localStorage.setItem('bt_archivedLoot', JSON.stringify(archivedItems)); } catch {}
-  }, [archivedItems]);
+    try { storage.setItem('bt_archivedLoot', JSON.stringify(archivedItems)); } catch (err) { console.warn('Could not persist this change:', err); }
+  }, [storage, archivedItems]);
 
   const handleSave = (item) => {
     setLootPool(prev => [...prev, item]);

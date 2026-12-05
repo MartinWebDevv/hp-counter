@@ -1,23 +1,23 @@
+import { parseCampaignFile } from '../utils/campaignSave';
+import { copyLobbyCode } from '../utils/copyLobbyCode';
 import React from 'react';
 import { fonts, colors } from '../theme';
-import { createLobby, createLobbyWithCode, subscribeLobby, updateLobbyMeta } from '../services/lobbyService';
-import { writeGameState } from '../services/gameStateService';
-import { getModeConfig } from '../data/gameModes';
-import { doc, updateDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { createLobby, createLobbyWithCode, generateLobbyCode, cycleSlotMode, subscribeLobby } from '../services/lobbyService';
+import { startLobbyGame, appendLobbyPlayer } from '../services/gameStateService';
 
 /**
  * LoadGameLobby
  * GM flow for loading a save file into a new online lobby.
  * Phases: 'pick' → 'preview' → 'waiting' (lobby with save slots)
  */
-const LoadGameLobby = ({ onGameStart, onBack }) => {
+const LoadGameLobby = ({ onGameStart, onBack, onCreated, waitingLobby, onResume, resumeError }) => {
   const [phase,      setPhase]      = React.useState('pick');   // 'pick' | 'preview' | 'code' | 'creating' | 'waiting' | 'error'
   const [saveData,   setSaveData]   = React.useState(null);
   const [fileName,   setFileName]   = React.useState('');
   const [error,      setError]      = React.useState('');
   const [lobbyCode,  setLobbyCode]  = React.useState('');
   const [gmUid,      setGmUid]      = React.useState('');
+  const [starting, setStarting] = React.useState(false);
   const [lobbyData,  setLobbyData]  = React.useState({});
   const [saveSlots,  setSaveSlots]  = React.useState({});
   const [copied,     setCopied]     = React.useState(false);
@@ -25,6 +25,7 @@ const LoadGameLobby = ({ onGameStart, onBack }) => {
   const [generated,    setGenerated]    = React.useState('');
   const [customCode,   setCustomCode]   = React.useState('');
   const [useCustom,    setUseCustom]    = React.useState(false);
+  const [resumeCode, setResumeCode] = React.useState(null);
   const [codeError,    setCodeError]    = React.useState('');
   const [creating,     setCreating]     = React.useState(false);
   const fileInputRef = React.useRef(null);
@@ -32,12 +33,23 @@ const LoadGameLobby = ({ onGameStart, onBack }) => {
 
   // Generate a code when entering the code-pick phase
   const generateCode = React.useCallback(() => {
-    const words    = ['BEAR','WOLF','IRON','FIRE','GOLD','DARK','STORM','BLADE','CROW','VIPER','RUNE','FROST','EMBER','TITAN','SHADOW','DRAGON','OAK','STEEL','BONE','DUSK','MOON','SUN','VOID','BLOOD'];
-    const digits   = '23456789';
-    const word     = words[Math.floor(Math.random() * words.length)];
-    const nums     = Array.from({ length: 4 }, () => digits[Math.floor(Math.random() * digits.length)]).join('');
-    setGenerated(`${word}-${nums}`);
+    setGenerated(generateLobbyCode());
   }, []);
+
+  React.useEffect(() => {
+    if (!waitingLobby) return;
+    setLobbyCode(waitingLobby.code);
+    setGmUid(waitingLobby.uid);
+    setSaveSlots(waitingLobby.data.saveSlots || {});
+    setFileName(waitingLobby.data.saveMetadata?.fileName || '');
+    setSaveData(waitingLobby.save);
+    setPhase(waitingLobby.save ? 'waiting' : 'pick');
+    if (!waitingLobby.save) setError('Reopen the original save file for this waiting lobby.');
+    return subscribeLobby(waitingLobby.code, data => {
+      setLobbyData(data);
+      setSaveSlots(data.saveSlots || {});
+    });
+  }, [waitingLobby]);
 
   // ── File reading ───────────────────────────────────────────────────────────
   const handleFileDrop = (e) => {
@@ -47,24 +59,31 @@ const LoadGameLobby = ({ onGameStart, onBack }) => {
     readFile(file);
   };
 
+  const readAttempt = React.useRef(0);
   const readFile = (file) => {
-    if (!file.name.endsWith('.json')) { setError('Please select a valid .json save file.'); return; }
+    if (!file) return;
+    const attempt = ++readAttempt.current;
+    setSaveData(null);
+    if (!file.name.toLowerCase().endsWith('.json')) { setError('Please select a valid .json save file.'); return; }
     setFileName(file.name);
     setError('');
     const reader = new FileReader();
     reader.onload = (ev) => {
       try {
-        const data = JSON.parse(ev.target.result);
-        if (!data.players || !Array.isArray(data.players) || data.players.length === 0) {
-          setError('Invalid save file — no players found.');
-          return;
+        if (attempt !== readAttempt.current) return;
+        const saved = parseCampaignFile(ev.target.result);
+        if (!saved.players.length) throw new Error('This save contains no players.');
+        if (waitingLobby && (saved.players.length !== Object.keys(saveSlots).length ||
+            saved.players.some(p => !Object.hasOwn(saveSlots, p.id)))) {
+          throw new Error('The characters do not match this waiting lobby.');
         }
-        setSaveData(data);
-        setPhase('preview');
-      } catch {
-        setError('Could not parse file. Make sure it is a valid Battle Tracker save.');
+        setSaveData(saved);
+        setPhase(waitingLobby ? 'waiting' : 'preview');
+      } catch (err) {
+        setError(err.message);
       }
     };
+    reader.onerror = () => { if (attempt === readAttempt.current) setError('The save file could not be read.'); };
     reader.readAsText(file);
   };
 
@@ -83,38 +102,15 @@ const LoadGameLobby = ({ onGameStart, onBack }) => {
       const err = validateCode(customCode);
       if (err) { setCodeError(err); return; }
     }
+    setResumeCode(null);
     setCreating(true);
     setCodeError('');
     setPhase('creating');
     try {
-      const { code, uid } = await createLobbyWithCode(finalCode);
+      const { code, uid } = await (useCustom ? createLobbyWithCode : createLobby)(finalCode, { save: saveData, fileName });
       setLobbyCode(code);
       setGmUid(uid);
-
-      // Build save slots — one per player in the save file
-      const slots = {};
-      (saveData.players || []).forEach(p => {
-        slots[p.id] = {
-          playerData:   p,
-          claimedByUid: null,
-          isAbsent:     false,
-        };
-      });
-
-      // Write save slots and isLoadedGame flag to Firestore
-      const ref = doc(db, 'campaigns', code);
-      await updateDoc(ref, {
-        isLoadedGame: true,
-        saveSlots:    slots,
-        saveMetadata: {
-          fileName,
-          currentRound: saveData.currentRound || 1,
-          playerCount:  saveData.players?.length || 0,
-          savedAt:      saveData.savedAt || null,
-        },
-      });
-
-      setSaveSlots(slots);
+      onCreated?.(code, uid);
       setPhase('waiting');
 
       // Subscribe to live lobby updates
@@ -123,6 +119,7 @@ const LoadGameLobby = ({ onGameStart, onBack }) => {
         if (data.saveSlots) setSaveSlots(data.saveSlots);
       });
     } catch (err) {
+      setResumeCode(err.resumeCode);
       setCodeError(err.message || 'Failed to create lobby.');
       setCreating(false);
       setPhase('code');
@@ -131,28 +128,13 @@ const LoadGameLobby = ({ onGameStart, onBack }) => {
 
   // ── Cycle slot state: default → manual → absent → default ─────────────────
   const cycleSlotState = async (playerId) => {
-    const slot = saveSlots[playerId] || {};
-    // Only cycle if not already claimed by a player
-    if (slot.claimedByUid) return;
-    const wasAbsent = slot.isAbsent || false;
-    const wasManual = slot.isManual || false;
-    // Cycle: default → manual → absent → default
-    let nextAbsent = false;
-    let nextManual = false;
-    if (!wasManual && !wasAbsent) { nextManual = true; }
-    else if (wasManual)           { nextAbsent = true; nextManual = false; }
-    else                          { nextAbsent = false; nextManual = false; }
-    const ref = doc(db, 'campaigns', lobbyCode);
-    await updateDoc(ref, {
-      [`saveSlots.${playerId}.isAbsent`]: nextAbsent,
-      [`saveSlots.${playerId}.isManual`]: nextManual,
-    });
-    setSaveSlots(prev => ({ ...prev, [playerId]: { ...prev[playerId], isAbsent: nextAbsent, isManual: nextManual } }));
+    try { await cycleSlotMode(lobbyCode, playerId); }
+    catch (err) { setError(err.message); }
   };
 
   // ── Start game ────────────────────────────────────────────────────────────
-  const handleStartGame = async () => {
-    // Build full game state from save file
+  const buildSavedRoster = lobbyData => {
+    const saveSlots = lobbyData.saveSlots || {};
     const joinedPlayers = Object.values(lobbyData.players || {});
 
     // Map claimed save-file players: find which saved player each joined uid claimed
@@ -167,15 +149,18 @@ const LoadGameLobby = ({ onGameStart, onBack }) => {
     // 3. Absent save-file players — full saved state, isAbsent: true
     // 4. Unclaimed non-manual non-absent players — isAbsent: true (no one picked them)
     // 5. New players who created characters — fresh state
-    const finalPlayers = [];
+    let finalPlayers = [];
 
     // Saved players
-    Object.entries(saveSlots).forEach(([playerId, slot]) => {
+    saveData.players.forEach(saved => {
+      const slot = saveSlots[saved.id];
       const isManual  = slot.isManual  || false;
       const isAbsent  = slot.isAbsent  || false;
       const isClaimed = !!slot.claimedByUid;
       const player = {
         ...slot.playerData,
+        uid: null,
+        isLeft: false,
         isAbsent:  isAbsent || (!isClaimed && !isManual),
         isManual:  isManual,
       };
@@ -189,72 +174,35 @@ const LoadGameLobby = ({ onGameStart, onBack }) => {
 
     // New players who created fresh characters
     joinedPlayers.forEach(joined => {
-      const isClaimer = Object.values(claimedMap).length > 0 && claimedMap[joined.uid];
-      if (!isClaimer) {
-        // This player created a new character — they're not claiming a save slot
-        const isAlreadyIn = finalPlayers.some(p => p.uid === joined.uid);
-        if (!isAlreadyIn) {
-          const config = getModeConfig('campaign');
-          finalPlayers.push({
-            id:           joined.uid || `player_${Date.now()}`,
-            uid:          joined.uid || null,
-            playerName:   joined.playerName || joined.commanderName || 'Player',
-            faction:      joined.faction || 'Red Rovers',
-            commander:    joined.commander || 'Lord Fantastic',
-            playerColor:  joined.playerColor || '#3b82f6',
-            isAbsent:     false,
-            isSquad:      false,
-            selectedUnit: 'commander',
-            commanderStats: {
-              hp: config.commanderHP, maxHp: config.commanderHP, baseMaxHp: config.commanderHP,
-              cooldownRounds: 0, revives: config.commanderRevives, isDead: false,
-            },
-            subUnits: Array(5).fill(null).map((_, i) => ({
-              hp: config.squadHP, maxHp: config.squadHP, baseMaxHp: config.squadHP,
-              name: (joined.squadNames || [])[i] || '',
-              unitType: i === 0 ? 'special' : 'soldier',
-              revives: config.squadRevives, livesRemaining: config.squadLives ?? 1,
-            })),
-            squadMembers: [], actionHistory: [], reviveQueue: [], inventory: [],
-          });
-        }
-      }
-    });
-
-    // Sort: locked-in players first (by lockedInAt ascending), then absent/unclaimed at bottom
-    const getPlayerTime = (p) => {
-      const slot = Object.values(saveSlots).find(s => s.claimedByUid === p.uid);
-      if (slot?.lockedInAt) return slot.lockedInAt;
-      const lobbyPlayer = joinedPlayers.find(jp => jp.uid === p.uid);
-      if (lobbyPlayer?.joinedAt?.toMillis) return lobbyPlayer.joinedAt.toMillis();
-      if (typeof lobbyPlayer?.joinedAt === 'number') return lobbyPlayer.joinedAt;
-      return Infinity;
-    };
-    finalPlayers.sort((a, b) => {
-      if (a.isAbsent && !b.isAbsent) return 1;
-      if (!a.isAbsent && b.isAbsent) return -1;
-      return getPlayerTime(a) - getPlayerTime(b);
+      if (!claimedMap[joined.uid]) finalPlayers = appendLobbyPlayer(finalPlayers, joined, saveData.gameMode, saveData.customModeSettings);
     });
 
     // Build full game state from save file + updated players
-    const initialState = {
+    return {
       ...saveData,
       players:                  finalPlayers,
       gameStarted:              true,
       playersWhoActedThisRound: saveData.playersWhoActedThisRound || [],
     };
 
-    await writeGameState(lobbyCode, initialState);
-    await updateLobbyMeta(lobbyCode, { gameStarted: true });
-    if (unsubRef.current) unsubRef.current();
-    onGameStart({ lobbyCode, gmUid, initialState });
   };
 
-  const copyCode = () => {
-    navigator.clipboard.writeText(lobbyCode).then(() => {
+  const handleStartGame = async () => {
+    if (starting) return;
+    setStarting(true);
+    setError('');
+    try {
+      const initialState = await startLobbyGame(lobbyCode, buildSavedRoster);
+      unsubRef.current?.();
+      onGameStart({ lobbyCode, gmUid, initialState });
+    } catch (err) { setError(err.message); setStarting(false); }
+  };
+
+  const copyCode = async () => {
+    if (await copyLobbyCode(lobbyCode)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    });
+    }
   };
 
   // ── Cleanup ───────────────────────────────────────────────────────────────
@@ -397,6 +345,8 @@ const LoadGameLobby = ({ onGameStart, onBack }) => {
                 {generated}
               </div>
             )}
+            {resumeCode && <button type="button" onClick={() => onResume(resumeCode)}>Resume {resumeCode}</button>}
+            {resumeCode && resumeError && <p role="alert">{resumeError}</p>}
             {codeError && <div style={{ color: '#f87171', fontSize: '0.7rem', marginBottom: '0.4rem' }}>{codeError}</div>}
             <button onClick={() => { setUseCustom(u => !u); setCustomCode(''); setCodeError(''); }}
               style={{ background: 'none', border: 'none', color: colors.textMuted, cursor: 'pointer', fontFamily: fonts.body, fontSize: '0.7rem', textDecoration: 'underline', padding: '0.2rem' }}>
@@ -542,9 +492,9 @@ const LoadGameLobby = ({ onGameStart, onBack }) => {
             );
           })()}
 
-          {/* Start game */}
-          <button onClick={handleStartGame} style={primaryBtn}>
-            ⚔️ Start Game
+          {error && <p role="alert">{error}</p>}
+          <button onClick={handleStartGame} disabled={starting} style={primaryBtn}>
+            {starting ? 'Starting game…' : '⚔️ Start Game'}
             <div style={{ fontSize: '0.62rem', fontWeight: '600', opacity: 0.7, marginTop: '0.15rem', textTransform: 'none', letterSpacing: '0.03em' }}>
               {allClaimed
                 ? 'All active players have claimed their characters'
@@ -575,8 +525,7 @@ const page = {
   background: 'linear-gradient(145deg, #0a0505, #100808)',
   display: 'flex', flexDirection: 'column',
   alignItems: 'center', justifyContent: 'flex-start',
-  fontFamily: fonts.body, padding: '1.5rem',
-  paddingTop: '2rem', paddingBottom: '3rem',
+  fontFamily: fonts.body, padding: '2rem 1.5rem 3rem',
   boxSizing: 'border-box',
 };
 

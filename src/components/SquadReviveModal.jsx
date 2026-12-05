@@ -1,5 +1,5 @@
 import React from 'react';
-import { colors, surfaces, borders, fonts, btn, tierColors, inputStyle as themeInput } from '../theme';
+import { colors, surfaces, fonts } from '../theme';
 
 /**
  * SquadReviveModal

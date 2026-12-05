@@ -25,17 +25,7 @@ export const useCampaignTurn = (
   setPlayersWhoActedThisRound = null,  // direct setter — avoids double-accounting with endTurn
   setCurrentRound = null               // direct setter — campaign owns round advancement
 ) => {
-  // Store callbacks in refs so closures always call the latest version
-  const onRoundAdvanceRef = useRef(onRoundAdvance);
-  onRoundAdvanceRef.current = onRoundAdvance;
-  const onUnitDiedRef = useRef(onUnitDied);
-  onUnitDiedRef.current = onUnitDied;
-  const onTurnStartRef = useRef(onTurnStart);
-  onTurnStartRef.current = onTurnStart;
-  const onGuyCloseCallRef = useRef(onGuyCloseCall);
-  onGuyCloseCallRef.current = onGuyCloseCall;
-
-  const [campaignTurnIndex,     setCampaignTurnIndex]     = useState(0);
+  const [cursor, setCursor] = useState({ index: 0, actor: null });
   const [npcsWhoActedThisRound, setNpcsWhoActedThisRound] = useState([]);
 
   // ── NPC Attack calculator state ───────────────────────────────────────────
@@ -78,10 +68,10 @@ export const useCampaignTurn = (
 
   // ── Turn order ────────────────────────────────────────────────────────────
 
-  const buildTurnOrder = () => {
+  const buildTurnOrder = (roster = players) => {
     // Players always in order — skip absent players
     const order = [];
-    players.forEach(p => {
+    roster.forEach(p => {
       if (p.isAbsent) return;
       order.push({ type: 'player', id: p.id });
     });
@@ -121,6 +111,21 @@ export const useCampaignTurn = (
 
     return order;
   };
+
+  const order = buildTurnOrder();
+  const sameActor = cursor.actor && order.findIndex(entry =>
+    entry.type === cursor.actor.type && String(entry.id) === String(cursor.actor.id));
+  const eligible = entry => entry && !entry.isRebuttal;
+  const remaining = order.findIndex(entry => eligible(entry) && (entry.type === 'npc'
+    || !playersWhoActedThisRound.includes(entry.id)));
+  const position = Math.min(cursor.index, Math.max(0, order.length - 1));
+  const campaignTurnIndex = cursor.actor && sameActor >= 0 ? sameActor
+    : (!cursor.actor && eligible(order[position]) ? position : Math.max(0, remaining));
+  const activeActor = order[campaignTurnIndex];
+  if (activeActor && (!cursor.actor || sameActor < 0)) {
+    setCursor({ index: campaignTurnIndex, actor: activeActor });
+  }
+  const setCampaignTurnIndex = (index, actor = order[index] ?? null) => setCursor({ index, actor });
 
   const endCampaignTurn = () => {
     const campaignTurnOrder = buildTurnOrder();
@@ -162,9 +167,9 @@ export const useCampaignTurn = (
           if (setPlayersWhoActedThisRound) setPlayersWhoActedThisRound([]);
           if (setCurrentRound) setCurrentRound(prev => prev + 1);
           addLog(`----- Round ${currentRound + 1} -----`, 'system');
-          if (onRoundAdvanceRef.current) onRoundAdvanceRef.current();
+          if (onRoundAdvance) onRoundAdvance();
           const firstPlayer = freshOrder.find(e => e.type === 'player');
-          if (firstPlayer && onTurnStartRef.current) onTurnStartRef.current(firstPlayer.id);
+          if (firstPlayer && onTurnStart) onTurnStart(firstPlayer.id);
         }
         return;
       }
@@ -195,9 +200,9 @@ export const useCampaignTurn = (
         if (setPlayersWhoActedThisRound) setPlayersWhoActedThisRound([]);
         if (setCurrentRound) setCurrentRound(prev => prev + 1);
         addLog(`----- Round ${currentRound + 1} -----`, 'system');
-        if (onRoundAdvanceRef.current) onRoundAdvanceRef.current();
+        if (onRoundAdvance) onRoundAdvance();
         const firstPlayer = freshOrder.find(e => e.type === 'player');
-        if (firstPlayer && onTurnStartRef.current) onTurnStartRef.current(firstPlayer.id);
+        if (firstPlayer && onTurnStart) onTurnStart(firstPlayer.id);
       }
     } else {
       let attempts = 0;
@@ -211,11 +216,11 @@ export const useCampaignTurn = (
       }
       setCampaignTurnIndex(nextIndex);
       const nextPlayer = freshOrder[nextIndex];
-      if (nextPlayer?.type === 'player' && onTurnStartRef.current) onTurnStartRef.current(nextPlayer.id);
+      if (nextPlayer?.type === 'player' && onTurnStart) onTurnStart(nextPlayer.id);
     }
 
     // Fire side effects only (cooldown decrement + timer callbacks)
-    endTurn(current.id);
+    if (!playersWhoActedThisRound.includes(current.id)) endTurn(current.id);
   };
 
   // ── NPC Attack ────────────────────────────────────────────────────────────
@@ -288,6 +293,7 @@ export const useCampaignTurn = (
     const attackEffect = npcAttackData.isSquad ? null : npcAttackData.attack?.attackEffect;
 
     const targetsByPlayer = {};
+    const actualDamage = {};
     (npcAttackData.targetSquadMembers || []).forEach(target => {
       const dmg = dist[`${target.playerId}-${target.unitType}`] || 0;
       if (!targetsByPlayer[target.playerId]) targetsByPlayer[target.playerId] = [];
@@ -317,7 +323,7 @@ export const useCampaignTurn = (
         };
         addLog(`🛡️ The Guy took ${totalIncoming}hp damage for ${player.playerName}!`, 'combat');
         updatePlayer(player.id, { commanderStats: newCmdStats });
-        if (onGuyCloseCallRef.current) onGuyCloseCallRef.current({ playerName: player.playerName, damage: totalIncoming });
+        if (onGuyCloseCall) onGuyCloseCall({ playerName: player.playerName, damage: totalIncoming });
         return;
       }
 
@@ -332,22 +338,26 @@ export const useCampaignTurn = (
           return newSubs[idx]?.statusEffects || [];
         };
         const hasShield = getUnitEffects(unitType).some(ef => ef.type === 'shieldWall');
-        const dmg = hasShield ? 0 : rawDmg;
+        const unitHp = unitType === 'commander' ? newCmdStats.hp : newSubs[unitType === 'special' ? 0 : Number(unitType.slice(7))]?.hp;
+        const dmg = hasShield ? 0 : Math.min(rawDmg, unitHp || 0);
+        if (unitHp == null || unitHp <= 0 || hasShield || (unitType !== 'commander' &&
+            newSubs[unitType === 'special' ? 0 : Number(unitType.slice(7))]?.revivedOnPlayerId != null)) return;
+        actualDamage[`${player.id}-${unitType}`] = dmg;
         if (unitType === 'commander') {
           cmdUpdated = true;
           const newHp = Math.max(0, newCmdStats.hp - dmg);
-          newCmdStats = { ...newCmdStats, hp: newHp };
+          newCmdStats = { ...newCmdStats, hp: newHp, isDead: newHp === 0 };
           if (attackEffect && (attackEffect.damageGate === 0 || !attackEffect.damageGate || dmg >= attackEffect.damageGate)) {
             if (attackEffect.type === 'poison') {
-              newCmdStats.statusEffects = [...(newCmdStats.statusEffects || []), { type: 'poison', value: attackEffect.value || 2, duration: attackEffect.duration || 2 }];
+              newCmdStats.statusEffects = [...(newCmdStats.statusEffects || []), { type: 'poison', value: attackEffect.value ?? 2, duration: attackEffect.duration ?? 2, permanent: !!attackEffect.permanent }];
               if (onCreateTimer) onCreateTimer(`🤢 Poison — ${newCmdStats?.customName || player.commander}`, attackEffect.duration || 2, [{ type: 'player', playerId: player.id, unitType: 'commander' }]);
             }
             if (attackEffect.type === 'burn') {
-              newCmdStats.statusEffects = [...(newCmdStats.statusEffects || []), { type: 'burn', value: attackEffect.value || 2, duration: attackEffect.duration || 2 }];
+              newCmdStats.statusEffects = [...(newCmdStats.statusEffects || []), { type: 'burn', value: attackEffect.value ?? 2, duration: attackEffect.duration ?? 2, permanent: !!attackEffect.permanent }];
               if (onCreateTimer) onCreateTimer(`🔥 Burn — ${newCmdStats?.customName || player.commander}`, attackEffect.duration || 2, [{ type: 'player', playerId: player.id, unitType: 'commander' }]);
             }
             if (attackEffect.type === 'stun') {
-              newCmdStats.statusEffects = [...(newCmdStats.statusEffects || []), { type: 'stun', duration: attackEffect.duration || 1 }];
+              newCmdStats.statusEffects = [...(newCmdStats.statusEffects || []), { type: 'stun', duration: attackEffect.duration ?? 1, permanent: !!attackEffect.permanent }];
               if (onCreateTimer) onCreateTimer(`💫 Stun — ${newCmdStats?.customName || player.commander}`, attackEffect.duration || 1, [{ type: 'player', playerId: player.id, unitType: 'commander' }]);
             }
             if (['attackBuff','defenseBuff','attackDebuff','defenseDebuff'].includes(attackEffect.type)) {
@@ -360,6 +370,8 @@ export const useCampaignTurn = (
           }
           if (newHp === 0 && player.commanderStats.hp > 0) {
             const cmdLabel = newCmdStats.customName || player.commander || 'Commander';
+            const items = (player.inventory || []).filter(it => it.heldBy === 'commander');
+            if (items.length) onUnitDied?.({ unitLabel: cmdLabel, playerName: player.playerName, items, playerId: player.id });
             addLog(`💀 ${killerLabel} has killed ${player.playerName}'s ${cmdLabel}. Damage dealt: ${dmg}hp.`, 'combat');
           }
         } else {
@@ -371,15 +383,15 @@ export const useCampaignTurn = (
           if (attackEffect && (attackEffect.damageGate === 0 || !attackEffect.damageGate || dmg >= attackEffect.damageGate)) {
             const uLabel = unit?.name?.trim() || (idx === 0 ? 'Special' : `Soldier ${idx}`);
             if (attackEffect.type === 'poison') {
-              updatedUnit.statusEffects = [...(updatedUnit.statusEffects || []), { type: 'poison', value: attackEffect.value || 2, duration: attackEffect.duration || 2 }];
+              updatedUnit.statusEffects = [...(updatedUnit.statusEffects || []), { type: 'poison', value: attackEffect.value ?? 2, duration: attackEffect.duration ?? 2, permanent: !!attackEffect.permanent }];
               if (onCreateTimer) onCreateTimer(`🤢 Poison — ${player.playerName}'s ${uLabel}`, attackEffect.duration || 2, [{ type: 'player', playerId: player.id, unitType }]);
             }
             if (attackEffect.type === 'burn') {
-              updatedUnit.statusEffects = [...(updatedUnit.statusEffects || []), { type: 'burn', value: attackEffect.value || 2, duration: attackEffect.duration || 2 }];
+              updatedUnit.statusEffects = [...(updatedUnit.statusEffects || []), { type: 'burn', value: attackEffect.value ?? 2, duration: attackEffect.duration ?? 2, permanent: !!attackEffect.permanent }];
               if (onCreateTimer) onCreateTimer(`🔥 Burn — ${player.playerName}'s ${uLabel}`, attackEffect.duration || 2, [{ type: 'player', playerId: player.id, unitType }]);
             }
             if (attackEffect.type === 'stun') {
-              updatedUnit.statusEffects = [...(updatedUnit.statusEffects || []), { type: 'stun', duration: attackEffect.duration || 1 }];
+              updatedUnit.statusEffects = [...(updatedUnit.statusEffects || []), { type: 'stun', duration: attackEffect.duration ?? 1, permanent: !!attackEffect.permanent }];
               if (onCreateTimer) onCreateTimer(`💫 Stun — ${player.playerName}'s ${uLabel}`, attackEffect.duration || 1, [{ type: 'player', playerId: player.id, unitType }]);
             }
             if (['attackBuff','defenseBuff','attackDebuff','defenseDebuff'].includes(attackEffect.type)) {
@@ -394,8 +406,8 @@ export const useCampaignTurn = (
             const unitLabel = unit.name?.trim() || (idx === 0 ? 'Special' : `Soldier ${idx}`);
             addLog(`💀 ${killerLabel} has killed ${player.playerName}'s ${unitLabel}. Damage dealt: ${dmg}hp.`, 'combat');
             const unitItems = (player.inventory || []).filter(it => it.heldBy === unitType);
-            if (unitItems.length > 0 && onUnitDiedRef.current) {
-              onUnitDiedRef.current({ unitLabel, items: unitItems, playerId: player.id });
+            if (unitItems.length > 0 && onUnitDied) {
+              onUnitDied({ unitLabel, playerName: player.playerName, items: unitItems, playerId: player.id });
             }
             const lives = unit?.livesRemaining ?? unit?.revives ?? 1;
             if (lives > 0 && !newReviveQueue.includes(idx)) newReviveQueue = [...newReviveQueue, idx];
@@ -418,7 +430,7 @@ export const useCampaignTurn = (
     (npcAttackData.targetSquadMembers || []).forEach(target => {
       const tp = players.find(p => String(p.id) === String(target.playerId));
       if (!tp) return;
-      const dmg = dist[`${target.playerId}-${target.unitType}`] || 0;
+      const dmg = actualDamage[`${target.playerId}-${target.unitType}`] || 0;
       if (dmg <= 0) return;
       const getEfx = (p, unitType) => {
         if (unitType === 'commander') return p.commanderStats?.statusEffects || [];
@@ -430,18 +442,19 @@ export const useCampaignTurn = (
       const reflect = Math.ceil(dmg / 2);
       const attackingNpc = getNPCById(npcAttackData.npcId);
       if (attackingNpc) {
-        const newHp = Math.max(0, attackingNpc.hp - reflect);
-        applyDamageToNPC(attackingNpc.id, reflect, tp.playerName, 'Counter Strike', 'Counter');
+
+        const dealt = applyDamageToNPC(attackingNpc.id, reflect, tp.playerName, 'Counter Strike', tp.id);
+        if (dealt) trackVP(tp.id, 'npcDamage', dealt);
         addLog(`⚡ Counter Strike! ${tp.playerName} reflected ${reflect}hp back to "${attackingNpc.name}"`);
       }
     });
 
-    const npc = getNPCById(npcAttackData.npcId);
+
     const targets = (npcAttackData.targetSquadMembers || [])
-      .filter(t => dist[`${t.playerId}-${t.unitType}`] > 0)
+      .filter(t => actualDamage[`${t.playerId}-${t.unitType}`] > 0)
       .map(t => {
         const tp = players.find(p => String(p.id) === String(t.playerId));
-        const dmg = dist[`${t.playerId}-${t.unitType}`];
+        const dmg = actualDamage[`${t.playerId}-${t.unitType}`];
         return `${tp?.playerName || 'Unknown'}'s ${unitNameByType(tp, t.unitType)} for ${dmg}hp`;
       }).join(', ');
 
@@ -453,6 +466,7 @@ export const useCampaignTurn = (
       addLog(`👾 "${npc?.name}" used "${npcAttackData.attack?.name}" → ${targets}`);
     }
     closeNPCCalculator();
+    return actualDamage;
   };
 
   // ── NPC Buff/Debuff modal ─────────────────────────────────────────────────
@@ -605,7 +619,7 @@ export const useCampaignTurn = (
     confirmActivation,
     handlePlayerAttackNPC,
     handleIncrementAttack,
-    lastAggressors,
+    lastAggressors, setLastAggressors,
     onCreateTimer,
     rebuttalModal,
     openRebuttal,

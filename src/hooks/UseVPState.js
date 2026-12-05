@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useCampaignStorage } from '../utils/campaignStorage';
+import { useState } from 'react';
 
 // ── Award categories ──────────────────────────────────────────────────────────
 export const AWARD_CATS = [
@@ -8,7 +9,7 @@ export const AWARD_CATS = [
   { id: 'leastDamageTaken', label: 'Ghost Protocol',  icon: '🧊', pts: 1, statKey: 'damageTaken',   higher: false },
   // Immortal MUST run before leastDeaths — Immortal winners are excluded from leastDeaths
   { id: 'immortal',         label: 'Immortal',        icon: '✨', pts: 2, statKey: 'revivesUsed',   higher: false, zeroOnly: true },
-  { id: 'leastDeaths',      label: 'Least Deaths',    icon: '💪', pts: 1, statKey: 'revivesUsed',   higher: false },
+  { id: 'leastDeaths',      label: 'Fewest Revives',    icon: '💪', pts: 1, statKey: 'revivesUsed',   higher: false },
   { id: 'itemsObtained',    label: 'Scavenger',       icon: '📦', pts: 1, statKey: 'itemsObtained', higher: true  },
   { id: 'finalBossKill',    label: 'Kingslayer',      icon: '👑', pts: 2, statKey: 'finalBossKill', higher: true  },
   { id: 'firstBlood',       label: 'First Blood',     icon: '🩸', pts: 1, statKey: 'firstBlood',    higher: true  },
@@ -26,13 +27,14 @@ const LIVE_STAT_KEYS = ['npcDamage', 'pvpDamage', 'damageTaken', 'revivesUsed', 
  * Renamed from UseVPState (uppercase U was a naming convention violation).
  */
 export const useVPState = (players, addLog) => {
+  const storage = useCampaignStorage();
   const [vpStats, setVpStats] = useState(() => {
-    try { const s = localStorage.getItem(LS_STATS); return s ? JSON.parse(s) : {}; }
+    try { const s = storage.getItem(LS_STATS); return s ? JSON.parse(s) : {}; }
     catch { return {}; }
   });
 
   const [sessionCount,       setSessionCount]       = useState(() => {
-    try { return parseInt(localStorage.getItem(LS_COUNT) || '0', 10); } catch { return 0; }
+    try { return parseInt(storage.getItem(LS_COUNT) || '0', 10); } catch { return 0; }
   });
 
   const [firstBloodAwarded,  setFirstBloodAwarded]  = useState(false);
@@ -47,12 +49,12 @@ export const useVPState = (players, addLog) => {
   // Single source of truth for persistence — all internal mutations go through here
   const persistVpStats = (next) => {
     setVpStats(next);
-    try { localStorage.setItem(LS_STATS, JSON.stringify(next)); } catch {}
+    try { storage.setItem(LS_STATS, JSON.stringify(next)); } catch (err) { console.warn('Could not persist this change:', err); }
   };
 
   const persistSessionCount = (n) => {
     setSessionCount(n);
-    try { localStorage.setItem(LS_COUNT, String(n)); } catch {}
+    try { storage.setItem(LS_COUNT, String(n)); } catch (err) { console.warn('Could not persist this change:', err); }
   };
 
   // ── Stat tracking ──────────────────────────────────────────────────────────
@@ -70,7 +72,7 @@ export const useVPState = (players, addLog) => {
         },
       };
       // Persist here so we don't need a separate useEffect watching vpStats
-      try { localStorage.setItem(LS_STATS, JSON.stringify(next)); } catch {}
+      try { storage.setItem(LS_STATS, JSON.stringify(next)); } catch (err) { console.warn('Could not persist this change:', err); }
       return next;
     });
   };
@@ -90,7 +92,7 @@ export const useVPState = (players, addLog) => {
           ],
         },
       };
-      try { localStorage.setItem(LS_STATS, JSON.stringify(next)); } catch {}
+      try { storage.setItem(LS_STATS, JSON.stringify(next)); } catch (err) { console.warn('Could not persist this change:', err); }
       return next;
     });
 
@@ -159,15 +161,15 @@ export const useVPState = (players, addLog) => {
       pool.filter(s => s.val === top).forEach(({ player }) => grantAward(cat, player, top));
     });
 
-    persistVpStats(newVpStats);
-    persistSessionCount(sessionCount + 1);
-    setEndSessionModal(false);
-    setSessionNameInput('');
-
     if (awards.length === 0) {
       alert('No tracked stats to award — try entering stats manually.');
       return;
     }
+
+    persistVpStats(newVpStats);
+    persistSessionCount(sessionCount + 1);
+    setEndSessionModal(false);
+    setSessionNameInput('');
 
     setAwardShowcase({ awards, index: 0, sessionName });
     setVpCeremonyActive(true);
@@ -210,7 +212,7 @@ export const useVPState = (players, addLog) => {
           next[id].sessionAwards = next[id].sessionAwards.filter(a => a.sessionName !== sessionName);
         }
       });
-      try { localStorage.setItem(LS_STATS, JSON.stringify(next)); } catch {}
+      try { storage.setItem(LS_STATS, JSON.stringify(next)); } catch (err) { console.warn('Could not persist this change:', err); }
       return next;
     });
   };
@@ -222,7 +224,7 @@ export const useVPState = (players, addLog) => {
         next[id] = { ...prev[id] };
         LIVE_STAT_KEYS.forEach(k => { next[id][k] = 0; });
       });
-      try { localStorage.setItem(LS_STATS, JSON.stringify(next)); } catch {}
+      try { storage.setItem(LS_STATS, JSON.stringify(next)); } catch (err) { console.warn('Could not persist this change:', err); }
       return next;
     });
     setFirstBloodAwarded(false);
@@ -230,13 +232,13 @@ export const useVPState = (players, addLog) => {
 
   return {
     vpStats, setVpStats: persistVpStats, saveVpStats: persistVpStats,
-    sessionCount,
+    sessionCount, persistSessionCount,
     firstBloodAwarded, setFirstBloodAwarded,
     awardShowcase,     setAwardShowcase,
     endSessionModal,   setEndSessionModal,
     vpCeremonyActive,  setVpCeremonyActive,
     vpCeremonyFinished,setVpCeremonyFinished,
-    vpCeremonySession,
+    vpCeremonySession, setVpCeremonySession,
     sessionNameInput,  setSessionNameInput,
     manualStatsModal,  setManualStatsModal,
     trackVP, awardVPPoints,

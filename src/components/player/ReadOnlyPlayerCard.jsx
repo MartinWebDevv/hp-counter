@@ -1,3 +1,4 @@
+import { useDeathFlash } from '../../hooks/useDeathFlash';
 import React from 'react';
 import { colors, borders, fonts, btn, hpBarColor, tierColors, text, insetSection, pill, cardShell } from '../../theme';
 import { COMMANDER_STATS } from '../../data/commanderStats';
@@ -35,29 +36,7 @@ const ReadOnlyPlayerCard = ({
   const [attackModal,      setAttackModal]      = React.useState(null);
   const [sendingId,        setSendingId]        = React.useState(null); // item.id currently being sent
   const [sendingAttack,    setSendingAttack]    = React.useState(false); // attack request in-flight
-  const [deathFlashing,    setDeathFlashing]    = React.useState({});
-  const prevHPRef = React.useRef({});
-
-  // Detect HP → 0 transitions and trigger flash
-  React.useEffect(() => {
-    const prev = prevHPRef.current;
-    const newFlashing = {};
-    const cmdHp = player.commanderStats?.hp ?? 0;
-    if ((prev.commander ?? cmdHp) > 0 && cmdHp === 0) newFlashing.commander = true;
-    (player.subUnits || []).forEach((u, i) => {
-      const key = `unit_${i}`;
-      if ((prev[key] ?? u.hp) > 0 && u.hp === 0) newFlashing[key] = true;
-    });
-    if (Object.keys(newFlashing).length > 0) {
-      setDeathFlashing(f => ({ ...f, ...newFlashing }));
-      const t = setTimeout(() => setDeathFlashing({}), 750);
-      return () => clearTimeout(t);
-    }
-    prevHPRef.current = {
-      commander: cmdHp,
-      ...(player.subUnits || []).reduce((acc, u, i) => ({ ...acc, [`unit_${i}`]: u.hp }), {}),
-    };
-  });
+  const deathFlashing = useDeathFlash(player.commanderStats?.hp, player.subUnits);
   const [squadAttack,      setSquadAttack]      = React.useState(false);
   const [squadUnits,       setSquadUnits]       = React.useState([]);
   const [expandedTargetId, setExpandedTargetId] = React.useState(null);
@@ -672,7 +651,7 @@ const ReadOnlyPlayerCard = ({
 
     {/* ── One-use item confirmation modal ── */}
     {confirmItem && (() => {
-      const { item: ci, index: ci_idx } = confirmItem;
+      const { item: ci } = confirmItem;
       const ciTc = ci.isQuestItem ? tierColors.Quest : (tierColors[ci.tier] || tierColors.Common);
       return (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.88)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4100, padding: '1rem' }}>
@@ -743,7 +722,7 @@ const ReadOnlyPlayerCard = ({
 
     {/* ── The Guy modal ── */}
     {guyModal && (() => {
-      const { item: gi, index: gi_idx } = guyModal;
+      const { item: gi } = guyModal;
       const tier = gi.tier || 'Common';
       const tc = tierColors[tier] || tierColors.Common;
 

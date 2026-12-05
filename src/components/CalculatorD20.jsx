@@ -1,15 +1,16 @@
+import { validDieRoll } from '../utils/unitUtils';
 import React, { useState } from 'react';
-import { colors, surfaces, borders, fonts, btn, tierColors } from '../theme';
-import { getUnitStats, getUnitName } from '../utils/statsUtils';
+import { colors, surfaces, borders, fonts } from '../theme';
+import { getUnitStats } from '../utils/statsUtils';
 
-const CalculatorD20 = ({ 
+const AttackCalculator = ({
+  attacker,
   data, 
   players,
   npcs = [],
   onClose: onCloseRaw,
   onProceedToDistribution,
   onEndTurn = null,
-  gameMode = 'd20',
   firstStrike = false,
   onUpdatePlayer = () => {},
   onAddLog = () => {},
@@ -47,13 +48,6 @@ const CalculatorD20 = ({
     });
     onCloseRaw();
   };
-
-  if (!calculatorData) return null;
-
-  const attacker = players.find(p => String(p.id) === String(calculatorData.attackerId));
-  if (!attacker) return null;
-
-  
 
   // Defender player (PvP only — NPC targets have no inventory)
   // targetId is { playerId, unitType } — extract playerId
@@ -120,8 +114,7 @@ const CalculatorD20 = ({
         const idx = calculatorData.attackingUnitType === 'special' ? 0 : parseInt(calculatorData.attackingUnitType.replace('soldier', ''));
         return attacker.subUnits?.[idx];
       })();
-  const pendingAttackBonus = (attackingUnit?.pendingAttackBonus || 0) + (attacker.commanderStats?.pendingAttackBonus || 0);
-  const pendingDefenseBonus = attackingUnit?.pendingDefenseBonus || attacker.commanderStats?.pendingDefenseBonus || 0;
+  const pendingAttackBonus = (attacker.pendingAttackBonus || 0) + (attackingUnit?.pendingAttackBonus || 0) + (attacker.commanderStats?.pendingAttackBonus || 0);
 
   // Attacker status effects
   const unitStatusEffects = calculatorData.attackingUnitType === 'commander'
@@ -144,6 +137,10 @@ const CalculatorD20 = ({
     const idx = singleTarget.unitType === 'special' ? 0 : parseInt((singleTarget.unitType||'').replace('soldier',''));
     return targetPlayer.subUnits?.[idx]?.statusEffects || [];
   })();
+  const defendingUnitIndex = !singleTarget?.unitType || singleTarget.unitType === 'commander' ? -1
+    : singleTarget.unitType === 'special' ? 0 : Number(singleTarget.unitType.slice(7));
+  const pendingDefenseBonus = (targetPlayer?.pendingDefenseBonus || 0) +
+    (targetPlayer?.commanderStats?.pendingDefenseBonus || 0) + (targetPlayer?.subUnits?.[defendingUnitIndex]?.pendingDefenseBonus || 0);
   const targetIsMarked  = targetUnitEffects.some(ef => ef.type === 'marked');
   const targetHasShield = targetUnitEffects.some(ef => ef.type === 'shieldWall');
   const targetDefDebuff = targetUnitEffects.filter(ef => ef.type === 'defenseDebuff').reduce((s, ef) => s + (ef.value||0), 0);
@@ -158,7 +155,9 @@ const CalculatorD20 = ({
   const liveNpcDefBonus = npcDefBuff - npcDefDebuff;
   const npcIsMarked   = (currentTargetNPC?.statusEffects || []).some(ef => ef.type === 'marked');
   const npcIsStunned  = (currentTargetNPC?.statusEffects || []).some(ef => ef.type === 'stun');
-  const isMarked      = targetIsMarked || npcIsMarked;
+  const sharedPool = (calculatorData.targetNPCIds?.length || 0) > 1 ||
+    (calculatorData.targetIsSquad && (calculatorData.targetSquadMembers?.length || 0) > 1);
+  const isMarked = !sharedPool && (targetIsMarked || npcIsMarked);
 
   // When an NPC is the attacker (attackerIsNPC), read its own attack debuff/buff
   const attackingNPCId  = calculatorData.attackerIsNPC ? calculatorData.attackerId : null;
@@ -307,7 +306,7 @@ const CalculatorD20 = ({
     }
     
     // Shield Wall — target takes 0 damage regardless of rolls
-    if (targetHasShield) return 0;
+    if (!sharedPool && targetHasShield) return 0;
 
     const baseRoll = isSpecialBonus ? atkRoll + 1 : atkRoll;
     const finalAtkRoll = (firstStrike ? baseRoll + 2 : baseRoll) + activeAttackBonus + netAtkModifier + npcAttackerAtkBuff - npcAttackerAtkDebuff;
@@ -317,9 +316,9 @@ const CalculatorD20 = ({
     const targetNPC = firstNPCId ? npcs.find(n => n.id === firstNPCId) : null;
     const npcDefMod = (targetNPC?.statusEffects || []).filter(ef => ef.type === 'defenseBuff').reduce((s, ef) => s + (ef.value||0), 0)
                     - (targetNPC?.statusEffects || []).filter(ef => ef.type === 'defenseDebuff').reduce((s, ef) => s + (ef.value||0), 0);
-    const effectiveDefRoll = targetNPC
+    const effectiveDefRoll = (targetNPC
       ? Math.max(defRoll, targetNPC.armor || 0) + npcDefMod
-      : defRoll + (targetPlayer ? netDefModifier : 0);
+      : defRoll + (targetPlayer ? netDefModifier : 0)) + activeDefenseBonus;
 
     // Defender must roll >= attacker to block
     if (effectiveDefRoll >= finalAtkRoll) return 0;
@@ -347,7 +346,7 @@ const CalculatorD20 = ({
     
     const firstNPCId2 = (calculatorData.targetNPCIds?.[0]) || calculatorData.targetNPCId;
     const targetNPCForRoll = firstNPCId2 ? npcs.find(n => n.id === firstNPCId2) : null;
-    const rawDef = parseInt(defenderRoll);
+    const rawDef = isGuyAttack ? 0 : Number(defenderRoll);
     const npcDefMod2 = (targetNPCForRoll?.statusEffects || []).filter(ef => ef.type === 'defenseBuff').reduce((s, ef) => s + (ef.value||0), 0)
                      - (targetNPCForRoll?.statusEffects || []).filter(ef => ef.type === 'defenseDebuff').reduce((s, ef) => s + (ef.value||0), 0);
     const effectiveDef = (targetNPCForRoll
@@ -365,7 +364,7 @@ const CalculatorD20 = ({
       armorFloored: targetNPCForRoll && rawDef < (targetNPCForRoll.armor || 0),
       attackBonusApplied: activeAttackBonus || 0,
       defenseBonusApplied: activeDefenseBonus || 0,
-      isShielded: targetHasShield,
+      isShielded: !sharedPool && targetHasShield,
       isMarked,
       playerAtkBuff: playerAtkBuff || 0,
       playerAtkDebuff: playerAtkDebuff || 0,
@@ -432,13 +431,15 @@ const CalculatorD20 = ({
       ...calculatorData,
       totalDamage,
       d20Rolls: attackRolls,
+      applyMarksAfterDistribution: !!sharedPool,
       targetSquadMembers: targetMembers
     };
 
     onProceedToDistribution(updatedData);
   };
 
-  const canAddRoll = attackerRoll && (isGuyAttack || defenderRoll) && currentAttackIndex < numAttacks;
+  const canAddRoll = validDieRoll(attackerRoll, Number(attackerDice.slice(1))) &&
+    (isGuyAttack || validDieRoll(defenderRoll, Number(defenderDice.slice(1)))) && currentAttackIndex < numAttacks;
 
   // Consume one use of a reroll item and clear the appropriate roll input
   const consumeRerollItem = (item, owner, clearRoll) => {
@@ -536,6 +537,7 @@ const CalculatorD20 = ({
           boxShadow: '0 20px 60px rgba(0,0,0,0.9)',
         }}
       >
+        {errorMsg && <p role="alert">{errorMsg}</p>}
         {/* Bonus Prompt */}
         {showBonusPrompt && (
           <div style={{
@@ -553,7 +555,14 @@ const CalculatorD20 = ({
             <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center' }}>
               <button
                 onClick={() => {
-                  if (showBonusPrompt.type === 'attack') setActiveAttackBonus(showBonusPrompt.value);
+                  const attacking = showBonusPrompt.type === 'attack';
+                  const owner = attacking ? attacker : targetPlayer;
+                  const field = attacking ? 'pendingAttackBonus' : 'pendingDefenseBonus';
+                  if (!owner) return;
+                  const index = attacking ? owner.subUnits?.indexOf(attackingUnit) : defendingUnitIndex;
+                  onUpdatePlayer?.(owner.id, { [field]: 0, commanderStats: { ...owner.commanderStats, [field]: 0 },
+                    subUnits: (owner.subUnits || []).map((unit, i) => i === index ? { ...unit, [field]: 0 } : unit) });
+                  if (attacking) setActiveAttackBonus(showBonusPrompt.value);
                   else setActiveDefenseBonus(showBonusPrompt.value);
                   setShowBonusPrompt(null);
                 }}
@@ -1205,7 +1214,7 @@ const CalculatorD20 = ({
                 <input
                   type="number"
                   min="1"
-                  max={attackerDice === 'D20' ? 20 : 10}
+                  max={Number(attackerDice.slice(1))}
                   value={attackerRoll}
                   onChange={(e) => setAttackerRoll(e.target.value)}
                   style={{
@@ -1297,7 +1306,7 @@ const CalculatorD20 = ({
                   <input
                     type="number"
                     min="1"
-                    max={defenderDice === 'D20' ? 20 : 10}
+                    max={Number(defenderDice.slice(1))}
                     value={defenderRoll}
                     onChange={(e) => setDefenderRoll(e.target.value)}
                     style={{
@@ -1427,7 +1436,7 @@ const CalculatorD20 = ({
             Total Damage
           </div>
           <div style={{ color: targetHasShield ? '#93c5fd' : '#fecaca', fontSize: '2rem', fontWeight: 'bold', fontFamily: fonts.display }}>
-            {targetHasShield ? '0hp' : totalDamage + 'hp'}
+            {totalDamage + 'hp'}
           </div>
           {targetHasShield && <div style={{ color: '#93c5fd', fontSize: '0.75rem', marginTop: '0.2rem' }}>blocked by shield wall</div>}
           {isMarked && !targetHasShield && totalDamage > 0 && <div style={{ color: '#fca5a5', fontSize: '0.72rem', marginTop: '0.2rem' }}>🎯 includes ×2 marked bonus</div>}
@@ -1516,4 +1525,7 @@ const CalculatorD20 = ({
   );
 };
 
-export default CalculatorD20;
+export default function CalculatorD20(props) {
+  const attacker = props.players.find(player => String(player.id) === String(props.data?.attackerId));
+  return attacker ? <AttackCalculator key={attacker.id} {...props} attacker={attacker} /> : null;
+}

@@ -1,6 +1,7 @@
+import { unitIsFull, usesItemSlot } from '../lootUtils';
 import React from 'react';
-import { colors, surfaces, fonts, btn, hpBarColor, text } from '../../theme';
-import { writePendingRequest, resolvePendingChoice } from '../../services/gameStateService';
+import { tierColors, colors, fonts } from '../../theme';
+import { writePendingRequest } from '../../services/gameStateService';
 
 const GuyTargetPickScreen = ({ choice, lobbyCode, myPlayer, allPlayers, npcs, onSubmit }) => {
   const [step, setStep] = React.useState('type'); // 'type' | 'npc' | 'player'
@@ -195,18 +196,9 @@ const GuyItemPickScreen = ({ choice, lobbyCode, myPlayer, allPlayers, onSubmit }
     })),
   ] : [];
 
-  const unitIsFull = (unitKey) => {
-    if (!freshMe || !selectedItem) return false;
-    const held = (freshMe.inventory || []).filter(it => it.heldBy === unitKey && !it.isQuestItem).length;
-    const slots = 1 + ((freshMe.commanderStats?.bonusSlots || 0));
-    const unit = unitKey === 'commander' ? null : (freshMe.subUnits || [])[unitKey === 'special' ? 0 : parseInt(unitKey.replace('soldier',''))];
-    const unitSlots = unitKey === 'commander' ? slots : 1 + (unit?.bonusSlots || 0);
-    return held >= unitSlots;
-  };
-
-  const selectedUnitFull = selectedUnitKey ? unitIsFull(selectedUnitKey) : false;
+  const selectedUnitFull = selectedUnitKey ? usesItemSlot(selectedItem) && unitIsFull(freshMe, selectedUnitKey) : false;
   const heldItems = selectedUnitFull
-    ? (freshMe?.inventory || []).filter(it => it.heldBy === selectedUnitKey && !it.isQuestItem)
+    ? (freshMe?.inventory || []).filter(it => it.heldBy === selectedUnitKey && usesItemSlot(it))
     : [];
   const canConfirm = !!selectedItem && !!selectedUnitKey && (!selectedUnitFull || !!swapItemId);
 
@@ -272,7 +264,7 @@ const GuyItemPickScreen = ({ choice, lobbyCode, myPlayer, allPlayers, onSubmit }
           <div style={{ marginBottom: '1rem' }}>
             <div style={{ color: colors.textMuted, fontSize: '0.62rem', fontWeight: '900', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.4rem' }}>Assign to Unit</div>
             {allUnits.map(u => {
-              const full = unitIsFull(u.key);
+              const full = usesItemSlot(selectedItem) && unitIsFull(freshMe, u.key);
               const isSelected = selectedUnitKey === u.key;
               return (
                 <div key={u.key} onClick={() => { setSelectedUnitKey(u.key); setSwapItemId(null); }} style={{

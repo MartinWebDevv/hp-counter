@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { colors, surfaces, borders, fonts, btn, tierColors } from '../theme';
+import { colors, surfaces } from '../theme';
 
 /**
  * CommanderTokenBadge

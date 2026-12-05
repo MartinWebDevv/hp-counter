@@ -1,3 +1,4 @@
+import { useCampaignStorage } from '../utils/campaignStorage';
 import { useState, useEffect, useCallback } from 'react';
 
 const STORAGE_KEY = 'bt_roundTimers';
@@ -9,8 +10,9 @@ const STORAGE_KEY = 'bt_roundTimers';
  * Auto-deletes and notifies when a timer reaches 0.
  */
 export const useRoundTimers = () => {
+  const storage = useCampaignStorage();
   const [timers, setTimers] = useState(() => {
-    try { const s = localStorage.getItem(STORAGE_KEY); return s ? JSON.parse(s) : []; }
+    try { const s = storage.getItem(STORAGE_KEY); return s ? JSON.parse(s) : []; }
     catch { return []; }
   });
 
@@ -19,8 +21,8 @@ export const useRoundTimers = () => {
 
   // Persist whenever timers change
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(timers)); } catch {}
-  }, [timers]);
+    try { storage.setItem(STORAGE_KEY, JSON.stringify(timers)); } catch (err) { console.warn('Could not persist this change:', err); }
+  }, [storage, timers]);
 
   // Auto-dismiss notifications after 4 seconds
   useEffect(() => {
@@ -127,11 +129,11 @@ export const useRoundTimers = () => {
 
   const resetAllTimers = () => {
     setTimers([]);
-    try { localStorage.removeItem(STORAGE_KEY); } catch {}
+    try { storage.removeItem(STORAGE_KEY); } catch (err) { console.warn('Could not persist this change:', err); }
   };
 
   return {
-    timers,
+    timers, setTimers,
     expiredNotifications,
     createTimer,
     updateTimer,

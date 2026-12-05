@@ -4,24 +4,28 @@ import { subscribeLobby } from '../services/lobbyService';
 import { COMMANDER_STATS } from '../data/commanderStats';
 import { FACTION_STATS } from '../data/factionStats';
 
-const PlayerWaitingRoom = ({ lobbyCode, playerData, onGameStart, onBack }) => {
+const PlayerWaitingRoom = ({ lobbyCode, playerData, onGameStart }) => {
   const [players,     setPlayers]     = React.useState({});
   const [gameStarted, setGameStarted] = React.useState(false);
+  const [awaitingAdmission, setAwaitingAdmission] = React.useState(false);
   const [dotCount,    setDotCount]    = React.useState(1);
-  const unsubRef = React.useRef(null);
+
 
   // Lobby subscription
   React.useEffect(() => {
-    unsubRef.current = subscribeLobby(lobbyCode, (data) => {
+    let transition;
+    const unsubscribe = subscribeLobby(lobbyCode, data => {
       setPlayers(data.players || {});
-      if (data.gameStarted && !gameStarted) {
+      const admitted = data.gameState?.players?.some(p => !p.isAbsent && p.uid === playerData?.uid);
+      setAwaitingAdmission(data.gameStarted && !admitted);
+      if (!admitted) { clearTimeout(transition); transition = null; setGameStarted(false); }
+      if (data.gameStarted && admitted && !transition) {
         setGameStarted(true);
-        // Show the transition screen briefly before handing off
-        setTimeout(() => onGameStart(data), 2000);
+        transition = setTimeout(() => onGameStart(data), 2000);
       }
     });
-    return () => { if (unsubRef.current) unsubRef.current(); };
-  }, [lobbyCode]);
+    return () => { unsubscribe(); clearTimeout(transition); };
+  }, [lobbyCode, onGameStart, playerData?.uid]);
 
   // Animated ellipsis
   React.useEffect(() => {
@@ -128,7 +132,7 @@ const PlayerWaitingRoom = ({ lobbyCode, playerData, onGameStart, onBack }) => {
           </div>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', padding: '0.3rem 0.85rem', background: 'rgba(201,169,97,0.07)', border: '1px solid rgba(201,169,97,0.2)', borderRadius: '20px' }}>
             <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#4ade80', animation: 'waitPulse 1.4s ease-in-out infinite', display: 'inline-block' }} />
-            <span style={{ color: colors.textFaint, fontSize: '0.65rem', letterSpacing: '0.08em' }}>Waiting for GM{dots}</span>
+            <span style={{ color: colors.textFaint, fontSize: '0.65rem', letterSpacing: '0.08em' }}>{awaitingAdmission ? 'Waiting for GM admission' : 'Waiting for GM'}{dots}</span>
           </div>
         </div>
 

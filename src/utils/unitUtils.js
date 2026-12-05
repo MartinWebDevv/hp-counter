@@ -37,3 +37,8 @@ export const unitTypeToIndex = (unitType) => {
   if (unitType === 'special') return 0;
   return parseInt(unitType.replace('soldier', ''), 10);
 };
+
+export function validDieRoll(value, sides) {
+  const roll = Number(value);
+  return Number.isSafeInteger(roll) && roll >= 1 && roll <= sides;
+}

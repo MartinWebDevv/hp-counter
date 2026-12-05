@@ -1,7 +1,8 @@
+import { unitIsFull, usesItemSlot } from '../lootUtils';
 import React from 'react';
-import { colors, surfaces, fonts, btn, tierColors, text } from '../../theme';
-import { writePendingRequest, resolvePendingChoice } from '../../services/gameStateService';
-import { getSlotCount, getHeldCount } from '../lootUtils';
+import { colors, fonts } from '../../theme';
+import { writePendingRequest } from '../../services/gameStateService';
+
 
 const PassChoiceScreen = ({ choice, lobbyCode, myPlayer, allPlayers, onSubmit }) => {
   const [selectedPlayerId, setSelectedPlayerId] = React.useState('');
@@ -239,7 +240,7 @@ const TradeRequestScreen = ({ choice, lobbyCode, myPlayer, allPlayers, onSubmit 
 };
 
 // Shown to INITIATOR: their item vs what target offered — Accept or Deny
-const TradeReviewScreen = ({ choice, lobbyCode, myPlayer, allPlayers, onSubmit }) => {
+const TradeReviewScreen = ({ choice, lobbyCode, myPlayer, onSubmit }) => {
   const [sending, setSending] = React.useState(false);
   const tc = { Common: { text: '#d1d5db', bg: 'rgba(107,114,128,0.12)', border: 'rgba(107,114,128,0.35)' }, Rare: { text: '#93c5fd', bg: 'rgba(59,130,246,0.12)', border: 'rgba(59,130,246,0.35)' }, Legendary: { text: '#fde68a', bg: 'rgba(234,179,8,0.12)', border: 'rgba(234,179,8,0.35)' } };
   const c = tc[choice.counterItemTier] || tc.Common;
@@ -321,19 +322,11 @@ const GiftNoticeScreen = ({ choice, lobbyCode, myPlayer, allPlayers, onSubmit })
     (p.subUnits || []).forEach((u, i) => us.push({ key: i === 0 ? 'special' : `soldier${i}`, label: u.name?.trim() || (i === 0 ? 'Special' : `Soldier ${i}`), hp: u.hp, maxHp: u.maxHp }));
     return us;
   };
-  const getSlots = (p, unitKey) => {
-    const fromItems = (p?.inventory || []).filter(it => it.heldBy === unitKey && it.effect?.type === 'extraSlot').length;
-    let fromUnit = 0;
-    if (unitKey === 'commander') { fromUnit = p?.commanderStats?.bonusSlots || 0; }
-    else { const idx = unitKey === 'special' ? 0 : parseInt((unitKey || '').replace('soldier', '')); fromUnit = p?.subUnits?.[idx]?.bonusSlots || 0; }
-    return 1 + fromItems + fromUnit;
-  };
-  const getHeld = (p, unitKey) => (p?.inventory || []).filter(it => it.heldBy === unitKey && !it.isQuestItem && it.effect?.type !== 'key').length;
-  const unitIsFull = (p, unitKey) => getHeld(p, unitKey) >= getSlots(p, unitKey);
+  const needsSlot = usesItemSlot({ effect: choice.offeredItemEffect, isQuestItem: choice.offeredItemIsQuestItem });
 
   const units = getAllUnits(freshMe);
-  const selectedUnitFull = selectedUnitKey ? unitIsFull(freshMe, selectedUnitKey) : false;
-  const heldBySelected = selectedUnitKey ? (freshMe?.inventory || []).filter(it => it.heldBy === selectedUnitKey && !it.isQuestItem && it.effect?.type !== 'key') : [];
+  const selectedUnitFull = selectedUnitKey ? needsSlot && unitIsFull(freshMe, selectedUnitKey) : false;
+  const heldBySelected = selectedUnitKey ? (freshMe?.inventory || []).filter(it => it.heldBy === selectedUnitKey && usesItemSlot(it)) : [];
   const canConfirm = !!(selectedUnitKey && (!selectedUnitFull || swapItemId));
 
   const tc = { Common: { text: '#d1d5db', bg: 'rgba(107,114,128,0.12)', border: 'rgba(107,114,128,0.35)' }, Rare: { text: '#93c5fd', bg: 'rgba(59,130,246,0.12)', border: 'rgba(59,130,246,0.35)' }, Legendary: { text: '#fde68a', bg: 'rgba(234,179,8,0.12)', border: 'rgba(234,179,8,0.35)' } };
@@ -389,7 +382,7 @@ const GiftNoticeScreen = ({ choice, lobbyCode, myPlayer, allPlayers, onSubmit })
           <div style={{ color: colors.textFaint, fontSize: '0.6rem', fontWeight: '800', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.4rem' }}>Assign to which unit?</div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
             {units.map(u => {
-              const full = unitIsFull(freshMe, u.key);
+              const full = needsSlot && unitIsFull(freshMe, u.key);
               const sel = selectedUnitKey === u.key;
               const dead = u.hp === 0;
               return (

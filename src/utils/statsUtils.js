@@ -1,6 +1,11 @@
 import { COMMANDER_STATS } from '../data/commanderStats';
 import { FACTION_STATS } from '../data/factionStats';
 
+export function totalVictoryPoints(stats = {}) {
+  return (stats.sessionAwards || []).reduce((sum, award) => sum + (award.pts || 0), 0)
+    + (stats.manualAwards || []).reduce((sum, award) => sum + (award.points || 0), 0);
+}
+
 /**
  * Parse a numeric value from a string (e.g., "5hp" -> 5, "3x" -> 3)
  */
@@ -23,7 +28,7 @@ export const getUnitName = (player, unitType) => {
   
   if (unitType === 'special') {
     const unitName = player.subUnits[0]?.name;
-    const unitTypeLabel = player.faction === 'Uncivilized' ? player.subUnits[0]?.unitType : '';
+    const unitTypeLabel = player.faction === 'Uncivilized' ? (player.subUnits[0]?.unitSubType || 'caveman') : '';
     return `${playerName}'s Special Soldier${unitTypeLabel ? ` (${unitTypeLabel})` : ''}${unitName ? ` ${unitName}` : ''}`;
   }
   
@@ -57,22 +62,16 @@ export const getUnitStats = (player, unitType) => {
   // Handle Uncivilized faction special case
   if (player.faction === 'Uncivilized') {
     const unitIndex = unitType === 'special' ? 0 : parseNumber(unitType.replace('soldier', ''));
-    const unitTypeLabel = player.subUnits[unitIndex]?.unitType?.toLowerCase();
-    
-    if (unitTypeLabel === 'caveman') {
-      factionStats = FACTION_STATS['Uncivilized'].caveman;
-    } else if (unitTypeLabel === 'gladiator') {
-      factionStats = FACTION_STATS['Uncivilized'].gladiator;
-    } else {
-      factionStats = FACTION_STATS['Uncivilized'].caveman;
-    }
+    const unit = player.subUnits[unitIndex];
+    const subtype = unit?.unitSubType || unit?.unitType;
+    factionStats = subtype === 'dinosaur' ? factionStats.dinosaur : factionStats.caveman;
   }
   
   if (unitType === 'special') {
     return {
       shootDamage: factionStats.specialDamage || 2,
       meleeDamage: parseNumber(factionStats.meleeDamage) || 1,
-      attacksPerHit: player.faction === 'Uncivilized' ? 2 : (parseNumber(factionStats.attacksPerHit) || 1),
+      attacksPerHit: parseNumber(factionStats.attacksPerHit) || 1,
       specialDamage: factionStats.specialDamage || 2,
       shootRange: factionStats.shootRange,
       specialRange: factionStats.specialRange,
@@ -85,7 +84,7 @@ export const getUnitStats = (player, unitType) => {
   return {
     shootDamage: parseNumber(factionStats.shootDamage) || 1,
     meleeDamage: parseNumber(factionStats.meleeDamage) || 1,
-    attacksPerHit: player.faction === 'Uncivilized' ? 2 : (parseNumber(factionStats.attacksPerHit) || 1),
+    attacksPerHit: parseNumber(factionStats.attacksPerHit) || 1,
     specialDamage: factionStats.specialDamage || 2,
     shootRange: factionStats.shootRange,
     specialRange: factionStats.specialRange,

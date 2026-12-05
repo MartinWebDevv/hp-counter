@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { colors, fonts, borders, surfaces } from '../theme';
+import { colors, fonts } from '../theme';
 
 // ── Status effect definitions ──────────────────────────────────────────────
 const STATUS_EFFECTS = [
@@ -48,30 +48,24 @@ const StatusEffectTool = ({ players, npcs, updatePlayer, setNpcs, addLog }) => {
     if (selectedTargets.length === 0) { flash('Select at least one target.'); return; }
     const effect = {
       type: selectedEffect.type,
-      value: selectedEffect.hasValue ? (parseInt(value) || 0) : 0,
-      duration: permanent ? 999 : (parseInt(duration) || 1),
+      value: selectedEffect.hasValue ? Math.max(0, parseInt(value) || 0) : 0,
+      duration: permanent ? 999 : Math.max(1, parseInt(duration) || 1),
       permanent,
     };
 
-    selectedTargets.forEach(t => {
-      if (t.type === 'npc') {
-        setNpcs(prev => prev.map(n => n.id === t.id
-          ? { ...n, statusEffects: [...(n.statusEffects || []), effect] }
-          : n));
-        addLog(`${selectedEffect.label} applied to NPC "${t.label}"`, 'combat');
-      } else {
-        const player = players.find(p => String(p.id) === String(t.id));
-        if (!player) return;
-        if (t.unitKey === 'commander') {
-          updatePlayer(player.id, { commanderStats: { ...player.commanderStats, statusEffects: [...(player.commanderStats.statusEffects || []), effect] } });
-        } else {
-          const unitIdx = t.unitKey === 'special' ? 0 : parseInt((t.unitKey || '').replace('soldier', ''));
-          const newSubs = (player.subUnits || []).map((u, i) => i === unitIdx ? { ...u, statusEffects: [...(u.statusEffects || []), effect] } : u);
-          updatePlayer(player.id, { subUnits: newSubs });
-        }
-        addLog(`${selectedEffect.label} applied to ${player.playerName}'s ${t.label}`, 'combat');
-      }
-    });
+    const npcIds = new Set(selectedTargets.filter(t => t.type === 'npc').map(t => t.id));
+    if (npcIds.size) setNpcs(prev => prev.map(n => npcIds.has(n.id)
+      ? { ...n, statusEffects: [...(n.statusEffects || []), effect] } : n));
+    for (const player of players) {
+      const units = new Set(selectedTargets.filter(t => t.type === 'player' && String(t.id) === String(player.id)).map(t => t.unitKey));
+      if (!units.size) continue;
+      const apply = unit => ({ ...unit, statusEffects: [...(unit.statusEffects || []), effect] });
+      updatePlayer(player.id, {
+        commanderStats: units.has('commander') ? apply(player.commanderStats) : player.commanderStats,
+        subUnits: player.subUnits.map((unit, index) => units.has(index === 0 ? 'special' : 'soldier' + index) ? apply(unit) : unit),
+      });
+    }
+    selectedTargets.forEach(target => addLog(`${selectedEffect.label} applied to ${target.label}`, 'combat'));
 
     flash(`✓ Applied to ${selectedTargets.length} target${selectedTargets.length !== 1 ? 's' : ''}`);
     setSelectedTargets([]);

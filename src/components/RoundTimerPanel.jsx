@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { colors, surfaces, borders, fonts, btn, text, inputStyle, selectStyle } from '../theme';
+import { colors, surfaces, borders, fonts, btn, inputStyle } from '../theme';
 
 const labelStyle = {
   color: colors.textMuted, fontSize: '0.68rem', fontWeight: '800',
@@ -211,6 +211,10 @@ const RoundTimerPanel = ({
                     <div style={{ color: colors.textFaint, fontSize: '0.58rem', marginTop: '0.15rem' }}>
                       Started at {timer.duration} round{timer.duration !== 1 ? 's' : ''}
                     </div>
+                    <label style={{ color: colors.textSecondary, fontSize: '0.8rem' }}>
+                      <input type="checkbox" checked={timer.showOnTable === true}
+                        onChange={e => onUpdateTimer(timer.id, { showOnTable: e.target.checked })} /> Show on table
+                    </label>
                   </div>
 
                   <button onClick={() => onDeleteTimer(timer.id)} style={btn.danger()}>✕</button>

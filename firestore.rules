@@ -1,0 +1,91 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+
+    match /campaigns/{code} {
+      function gm() { return signedIn() && resource.data.gmId == request.auth.uid; }
+      function cleanPublicState(data) {
+        return data.get('gameState', null) == null ||
+          !data.gameState.keys().hasAny(['dmNotes', 'pastSessionNPCs', 'pastSessionChests']);
+      }
+      function changedOnly(fields) {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+      }
+      function singleEntry(field, key) {
+        return request.resource.data.get(field, {}).diff(resource.data.get(field, {})).affectedKeys().hasOnly([key]);
+      }
+      function validGMSave() {
+        let old = resource.data;
+        let next = request.resource.data;
+        let changed = next.diff(old).affectedKeys();
+        return !changed.hasAny(['gameState', 'stateRevision', 'stateParentRevision', 'stateInstance']) ||
+          (!old.get('gameEnded', false) && next.stateRevision is string &&
+            next.stateRevision != old.get('stateRevision', null) &&
+            next.stateParentRevision == old.get('stateRevision', null) &&
+            next.stateInstance == next.get('instanceId', null) &&
+            next.stateInstance == old.get('instanceId', next.stateInstance));
+      }
+      function registerPlayer() {
+        let uid = request.auth.uid;
+        return changedOnly(['players']) && singleEntry('players', uid) &&
+          request.resource.data.players[uid].uid == uid;
+      }
+      function playerRequest() {
+        let id = request.resource.data.lastRequestId;
+        let entry = request.resource.data.pendingRequests[id];
+        let uid = request.auth.uid;
+        return changedOnly(['lastRequestId', 'pendingRequests']) && singleEntry('pendingRequests', id) &&
+          uid in resource.data.players && resource.data.get('pendingRequests', {}).get(id, null) == null &&
+          entry.reqId == id && entry.type in ['useItem', 'attack', 'itemChoice', 'endTurn'] &&
+          ('admittedPlayers' in resource.data
+            ? (uid in resource.data.admittedPlayers && resource.data.admittedPlayers[uid] == string(entry.playerId))
+            : (entry.playerId == uid || resource.data.get('saveSlots', {})[string(entry.playerId)].claimedByUid == uid));
+      }
+      function validNotice(field, id) {
+        return singleEntry(field, id) && !(id in resource.data.get(field, {})) &&
+          request.resource.data[field][id].uid == request.auth.uid;
+      }
+      function claim() {
+        let data = request.resource.data;
+        let id = data.slotId;
+        let old = resource.data.saveSlots[id];
+        let slot = data.saveSlots[id];
+        return changedOnly(['slotId','saveSlots','noticeId','playerRejoin']) && singleEntry('saveSlots', id) &&
+          old.get('claimedByUid', null) == null && !old.get('isManual', false) &&
+          slot.claimedByUid == request.auth.uid && slot.isLeft == false && slot.isAbsent == false &&
+          slot.diff(old).affectedKeys().hasOnly(['claimedByUid','isLeft','isAbsent','lockedInAt']) &&
+          (changedOnly(['slotId','saveSlots']) ||
+            (validNotice('playerRejoin', data.noticeId) && data.playerRejoin[data.noticeId].playerId == id));
+      }
+      function leave() {
+        let data = request.resource.data;
+        let id = data.slotId;
+        return changedOnly(['slotId','saveSlots','noticeId','playerLeft']) &&
+          validNotice('playerLeft', data.noticeId) &&
+          ((id == null && changedOnly(['slotId','noticeId','playerLeft'])) ||
+            (id != null && singleEntry('saveSlots', id) && resource.data.saveSlots[id].claimedByUid == request.auth.uid &&
+             data.saveSlots[id].claimedByUid == null && data.saveSlots[id].isLeft == true &&
+             data.saveSlots[id].diff(resource.data.saveSlots[id]).affectedKeys().hasOnly(['claimedByUid','isLeft'])));
+      }
+
+      allow get: if signedIn() && (resource == null || gm() || cleanPublicState(resource.data));
+      allow create: if signedIn() && request.resource.data.gmId == request.auth.uid && cleanPublicState(request.resource.data);
+      allow update: if signedIn() && cleanPublicState(request.resource.data) &&
+        ((gm() && request.resource.data.gmId == resource.data.gmId && validGMSave()) ||
+         (resource.data.get('gameEnded', false) && request.resource.data.gmId == request.auth.uid &&
+          request.resource.data.gameState == null && request.resource.data.gameStarted == false) ||
+         (!resource.data.get('gameEnded', false) && (registerPlayer() || playerRequest() || claim() || leave())));
+
+      match /private/{uid} {
+        allow create, update: if signedIn() && uid == request.auth.uid &&
+          getAfter(/databases/$(database)/documents/campaigns/$(code)).data.gmId == uid;
+        allow get: if signedIn() && uid == request.auth.uid &&
+          get(/databases/$(database)/documents/campaigns/$(code)).data.gmId == uid;
+      }
+    }
+    match /playerNotes/{uid} {
+      allow get, create, update: if signedIn() && request.auth.uid == uid;
+    }
+  }
+}

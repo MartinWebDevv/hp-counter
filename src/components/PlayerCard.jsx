@@ -1,6 +1,7 @@
+import { useDeathFlash } from '../hooks/useDeathFlash';
 import React from 'react';
 import { FACTIONS } from '../data/factions';
-import { getUnitName } from '../utils/statsUtils';
+
 import { getSlotCount, getHeldCount } from './lootUtils';
 import {
   colors, surfaces, borders, fonts, text, btn, hpBarColor,
@@ -28,18 +29,13 @@ const PlayerCard = ({
   onUpdate,
   onRemove,
   onKick,
-  onToggleSquad,
   onOpenCalculator,
   onUseRevive,
   onOpenSquadRevive,
-  allPlayers,
   isCurrentTurn = false,
   hasActedThisRound = false,
   onOpenDestroyModal,
   onOpenHandOff,
-  onCommanderDied,
-  getTimersForPlayerUnit,
-  getTokenForPlayer,
   onUseItemOnEnemy,
   onNullifyLastEffect,
   onTrackLastItem,
@@ -138,35 +134,7 @@ const PlayerCard = ({
   };
 
   const cmdHP    = player.commanderStats.hp;
-  const prevHPRef = React.useRef({});
-  const [deathFlashing, setDeathFlashing] = React.useState({});
-
-  React.useEffect(() => {
-    const prev = prevHPRef.current;
-    const newFlashing = {};
-    // Commander
-    const cmdKey = 'commander';
-    if ((prev[cmdKey] ?? cmdHP) > 0 && cmdHP === 0) {
-      newFlashing[cmdKey] = true;
-    }
-    // Sub-units
-    (player.subUnits || []).forEach((u, i) => {
-      const key = `unit_${i}`;
-      if ((prev[key] ?? u.hp) > 0 && u.hp === 0) {
-        newFlashing[key] = true;
-      }
-    });
-    if (Object.keys(newFlashing).length > 0) {
-      setDeathFlashing(prev => ({ ...prev, ...newFlashing }));
-      const timer = setTimeout(() => setDeathFlashing({}), 750);
-      return () => clearTimeout(timer);
-    }
-    // Update prev
-    prevHPRef.current = {
-      commander: cmdHP,
-      ...(player.subUnits || []).reduce((acc, u, i) => ({ ...acc, [`unit_${i}`]: u.hp }), {}),
-    };
-  });
+  const deathFlashing = useDeathFlash(cmdHP, player.subUnits);
   const cmdMaxHP = player.commanderStats.maxHp;
   const cmdHPPct = cmdMaxHP > 0 ? (cmdHP / cmdMaxHP) * 100 : 0;
   const cmdDead  = cmdHP === 0;
@@ -1077,11 +1045,11 @@ const PlayerCard = ({
           const newInventory = (player.inventory || []).filter(it => it.id !== item.id);
           if (unitKey === 'commander') {
             const cs = player.commanderStats;
-            onUpdate(player.id, { inventory: newInventory, commanderStats: { ...cs, hp: 5, isDead: false } });
+            onUpdate(player.id, { inventory: newInventory, commanderStats: { ...cs, hp: Math.min(cs.maxHp, 5), isDead: false } });
           } else {
             const idx = unitKey === 'special' ? 0 : parseInt(unitKey.replace('soldier', ''));
             const newSubs = (player.subUnits || []).map((u, si) =>
-              si !== idx ? u : { ...u, hp: 5, livesRemaining: (u.livesRemaining || 0) }
+              si !== idx ? u : { ...u, hp: Math.min(u.maxHp, 5), livesRemaining: (u.livesRemaining || 0) }
             );
             const newReviveQueue = (player.reviveQueue || []).filter(qi => qi !== idx);
             onUpdate(player.id, { inventory: newInventory, subUnits: newSubs, reviveQueue: newReviveQueue });
@@ -1092,17 +1060,17 @@ const PlayerCard = ({
         // Only show dead units
         const units = [
           ...(player.commanderStats.hp === 0 ? [{ key: 'commander', label: player.commanderStats?.customName || player.commander || 'Commander', icon: '⚔️', hp: 0, maxHp: player.commanderStats.maxHp, isDead: true }] : []),
-          ...(player.subUnits || []).filter(u => u.hp === 0).map((u, _) => {
+          ...(player.subUnits || []).filter(u => u.hp === 0).map((u) => {
             const origIdx = player.subUnits.indexOf(u);
             return { key: origIdx === 0 ? 'special' : `soldier${origIdx}`, label: u.name?.trim() || (origIdx === 0 ? 'Special' : `Soldier ${origIdx}`), icon: origIdx === 0 ? '⭐' : '🛡️', hp: 0, maxHp: u.maxHp, isDead: true };
           }),
         ];
         return (
-          <UnitPickerModal title={item.name} subtitle="Revive a defeated unit at 5HP — choose who" icon="💫" accentColor={tc.text}
+          <UnitPickerModal title={item.name} subtitle="Restore up to 5 HP to a defeated unit — choose who" icon="💫" accentColor={tc.text}
             units={units.length > 0 ? units : [{ key: '__none', label: 'No defeated units', icon: '✓', hp: 1, maxHp: 1, isDead: false }]}
             onPick={(k) => { if (k !== '__none') applyResurrect(k); else setResurrectItem(null); }}
             onClose={() => setResurrectItem(null)}
-            rightLabel={(u) => !u.isDead ? null : '→ 5hp'} rightColor="#4ade80" />
+            rightLabel={(u) => !u.isDead ? null : '→ ' + Math.min(5, u.maxHp) + 'hp'} rightColor="#4ade80" />
         );
       })()}
 

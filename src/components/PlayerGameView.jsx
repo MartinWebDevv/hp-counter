@@ -1,26 +1,17 @@
+import { navBtn, centeredPage } from './player/playerViewStyles';
+import { totalVictoryPoints } from '../utils/statsUtils';
 import React from 'react';
-import { colors, borders, fonts, hpBarColor, text, btn, tierColors, cardShell, insetSection, pill } from '../theme';
-import { subscribeGameState, writePendingRequest, subscribePendingRequests, subscribePendingChoices, resolvePendingChoice, writePlayerNotes, subscribePlayerNotes } from '../services/gameStateService';
+import { colors, fonts } from '../theme';
+import { subscribeGameState, subscribePendingRequests, subscribePendingChoices, writePlayerNotes, subscribePlayerNotes } from '../services/gameStateService';
 import { markPlayerLeft, subscribeGameEnded } from '../services/lobbyService';
-import { getSlotCount, getHeldCount } from './lootUtils';
-
-// Sort items: Common → Rare → Legendary → Quest at bottom
-const TIER_ORDER = { Common: 0, Rare: 1, Legendary: 2 };
-const sortItems = (items) => [...(items || [])].sort((a, b) => {
-  if (a.isQuestItem && !b.isQuestItem) return 1;
-  if (!a.isQuestItem && b.isQuestItem) return -1;
-  return (TIER_ORDER[a.tier] ?? 0) - (TIER_ORDER[b.tier] ?? 0);
-});
 
 
-import { COMMANDER_STATS } from '../data/commanderStats';
-import { FACTION_STATS } from '../data/factionStats';
 import ItemChoiceScreen from './player/ItemChoiceScreen';
 import ReadOnlyPlayerCard from './player/ReadOnlyPlayerCard';
 import { GuyTargetPickScreen, GuyItemPickScreen } from './player/GuyScreens';
 import { PassChoiceScreen, TradeRequestScreen, TradeReviewScreen, GiftNoticeScreen, TradeResultScreen } from './player/TradeScreens';
 import { EndTurnButton, PlayerStatsPanel } from './player/PlayerUtils';
-import { ReadOnlyNPCCard, NPCMovesetModal, EmptyState, navBtn, centeredPage } from './player/ReadOnlyNPCCard';
+import { ReadOnlyNPCCard, NPCMovesetModal, EmptyState } from './player/ReadOnlyNPCCard';
 
 /**
  * PlayerGameView
@@ -28,36 +19,31 @@ import { ReadOnlyNPCCard, NPCMovesetModal, EmptyState, navBtn, centeredPage } fr
  * Read-only live view of the game state, synced from Firestore.
  * Tabs: My Character | Players | NPCs | Victory
  */
-const TAG_STYLES = {
-  reactive:  { color: '#a78bfa', label: 'Reactive',   icon: '⚡', desc: 'Use any time' },
-  combat:    { color: '#f87171', label: 'Combat',     icon: '🗡️', desc: 'Use inside calculator' },
-  prebattle: { color: '#38bdf8', label: 'Pre-Battle', icon: '🌅', desc: 'Use before battle' },
-  quest:     { color: '#fde68a', label: 'Quest',      icon: '🗝️', desc: 'Carried only' },
-};
-const getItemTag = (item) =>
-  TAG_STYLES[item.tag] || (item.isQuestItem ? TAG_STYLES.quest : TAG_STYLES.reactive);
-
 const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
   const [gameState,   setGameState]   = React.useState(null);
   const [activeTab,     setActiveTab]     = React.useState('mine');
   const [playerIdx,     setPlayerIdx]     = React.useState(0);
   const [deniedToast,   setDeniedToast]   = React.useState(false);
-  const [pendingChoice, setPendingChoice] = React.useState(null);
-  const [destroyNotice, setDestroyNotice] = React.useState(null);
+  const [choiceQueue, setChoiceQueue] = React.useState([]);
+  const firstChoice = choiceQueue[0];
+  const destroyNotice = firstChoice?.type === 'destroyNotice' ? firstChoice : null;
+  const pendingChoice = destroyNotice ? null : firstChoice;
+  const finishChoice = () => {
+    seenChoices.current.add(firstChoice.choiceId);
+    setChoiceQueue(queue => queue.filter(choice => choice.choiceId !== firstChoice.choiceId));
+  };
   const [npcFilter,     setNpcFilter]     = React.useState('All');
   const [movesetNpc,    setMovesetNpc]    = React.useState(null);
   const [logOpen,       setLogOpen]       = React.useState(false);
   const logCollapseRef    = React.useRef(null);
   const prevCombatIdRef   = React.useRef(null);
-  const [ceremonyVP,    setCeremonyVP]    = React.useState({});
-  const ceremonyAnimRef   = React.useRef(false);
-  const vpCeremonyRef     = React.useRef(false);
+  const vpCeremonyActive = !!gameState?.vpCeremonyActive;
   const [ceremonyDismissed, setCeremonyDismissed] = React.useState(false);
 
   // Reset dismissed when a new ceremony starts
   React.useEffect(() => {
-    if (vpCeremonyRef.current) setCeremonyDismissed(false);
-  }, [vpCeremonyRef.current]); // tracks vpCeremonyActive before gameState is available
+    if (vpCeremonyActive) setCeremonyDismissed(false);
+  }, [vpCeremonyActive]);
 
   // Unconditional hook — runs every render but only acts when a new combat entry arrives
   React.useEffect(() => {
@@ -72,34 +58,8 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
       if (logCollapseRef.current) clearTimeout(logCollapseRef.current);
       logCollapseRef.current = setTimeout(() => setLogOpen(false), 8000);
     }
-  });
-
-  // VP count-up animation when ceremony screen opens
-  React.useEffect(() => {
-    if (!vpCeremonyRef.current) { ceremonyAnimRef.current = false; return; }
-    if (ceremonyAnimRef.current) return;
-    ceremonyAnimRef.current = true;
-    const getTotalVP = (p) => {
-      const s = vpStats[p.id] || {};
-      return (s.sessionAwards || []).reduce((t, a) => t + (a.pts || 0), 0)
-           + (s.manualAwards  || []).reduce((t, a) => t + (a.points || 0), 0);
-    };
-    const targets = {};
-    players.forEach(p => { targets[p.id] = getTotalVP(p); });
-    const steps = 30; const duration = 900; const interval = duration / steps;
-    let step = 0;
-    const tick = setInterval(() => {
-      step++;
-      const eased = 1 - Math.pow(1 - step / steps, 3);
-      setCeremonyVP(() => {
-        const d = {};
-        players.forEach(p => { d[p.id] = Math.round((targets[p.id] || 0) * eased); });
-        return d;
-      });
-      if (step >= steps) clearInterval(tick);
-    }, interval);
-    return () => clearInterval(tick);
-  }, [vpCeremonyRef.current]);
+  }, [gameState?.combatLog]);
+  React.useEffect(() => () => clearTimeout(logCollapseRef.current), []);
   const [turnFlash,     setTurnFlash]     = React.useState(false);
   const [playerNotes,   setPlayerNotes]   = React.useState([]);
   const [notesDraft,    setNotesDraft]    = React.useState('');
@@ -107,11 +67,12 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
   const seenDenials = React.useRef(new Set());
   const seenChoices = React.useRef(new Set());
   const touchStartX = React.useRef(null);
-  const prevIsMyTurn = React.useRef(false);
+
 
   // ── Live Firestore subscription ───────────────────────────────────────────
   React.useEffect(() => {
     if (!lobbyCode) return;
+    let wasActive = false;
     const unsub = subscribeGameState(lobbyCode, (state) => {
       setGameState(state);
       // Detect if this player was kicked — their record will have isAbsent: true
@@ -120,9 +81,10 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
           (playerData.uid && p.uid === playerData.uid) ||
           (playerData.id && String(p.id) === String(playerData.id))
         );
-        if (myRecord?.isAbsent) {
+        if (wasActive && myRecord?.isAbsent) {
           if (onLeaveGame) onLeaveGame();
         }
+        wasActive = !!myRecord && !myRecord.isAbsent;
       }
     });
     return () => unsub();
@@ -151,22 +113,13 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
   React.useEffect(() => {
     if (!lobbyCode || !playerData?.uid) return;
     const unsub = subscribePendingChoices(lobbyCode, (choices) => {
-      Object.values(choices).forEach(choice => {
-        if (!choice || seenChoices.current.has(choice.choiceId)) return;
-
-        // destroyNotice targets the victim player
-        if (choice.type === 'destroyNotice' && choice.targetPlayerId === playerData.uid) {
-          seenChoices.current.add(choice.choiceId);
-          setDestroyNotice(choice);
-          return;
-        }
-
-        // Normal choice screens target the item user or trade participant
-        const tradeTypes = ['tradeRequest', 'tradeReview', 'tradeResult', 'giftNotice'];
-        if (choice.targetPlayerUid === playerData.uid && choice.type !== 'destroyNotice') {
-          seenChoices.current.add(choice.choiceId);
-          setPendingChoice(choice);
-        }
+      const incoming = Object.entries(choices).map(([id, choice]) => ({ ...choice, choiceId: choice?.choiceId ?? id }))
+        .filter(c => !seenChoices.current.has(c.choiceId) && (c.type === 'destroyNotice'
+          ? c.targetPlayerId === playerData.uid : c.targetPlayerUid === playerData.uid));
+      setChoiceQueue(queue => {
+        const fresh = new Map(incoming.map(c => [c.choiceId, c]));
+        const existing = queue.filter(c => fresh.has(c.choiceId)).map(c => fresh.get(c.choiceId));
+        return [...existing, ...incoming.filter(c => !existing.some(old => old.choiceId === c.choiceId))];
       });
     });
     return () => unsub();
@@ -186,19 +139,19 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
     const updated = [note, ...playerNotes];
     setPlayerNotes(updated);
     setNotesDraft('');
-    try { await writePlayerNotes(playerData.uid, updated); } catch {}
+    try { await writePlayerNotes(playerData.uid, updated); } catch (err) { console.warn('Could not persist this change:', err); }
   };
 
   const deletePlayerNote = async (id) => {
     const updated = playerNotes.filter(n => n.id !== id);
     setPlayerNotes(updated);
-    try { await writePlayerNotes(playerData?.uid, updated); } catch {}
+    try { await writePlayerNotes(playerData?.uid, updated); } catch (err) { console.warn('Could not persist this change:', err); }
   };
 
   const editPlayerNote = async (id, text) => {
     const updated = playerNotes.map(n => n.id === id ? { ...n, text } : n);
     setPlayerNotes(updated);
-    try { await writePlayerNotes(playerData?.uid, updated); } catch {}
+    try { await writePlayerNotes(playerData?.uid, updated); } catch (err) { console.warn('Could not persist this change:', err); }
   };
 
   // ── Watch for GM ending the game — redirect all players to home ───────────
@@ -210,28 +163,17 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
 
   // ── Flash the screen when it becomes MY turn ──────────────────────────────
   // Must be above the early return. Derives isMyTurn inline from gameState.
+  const turnOwner = gameState?.gameMode === 'campaign'
+    ? gameState.players?.find(p => String(p.id) === String(gameState.currentCampaignPlayerId))
+    : gameState?.players?.[gameState.currentPlayerIndex ?? 0];
+  const flashMyTurn = !!turnOwner && ((playerData?.uid && turnOwner.uid === playerData.uid)
+    || (playerData?.id != null && String(turnOwner.id) === String(playerData.id)));
   React.useEffect(() => {
-    if (!gameState) return;
-    const gs = gameState;
-    const allPlayers = gs.players || [];
-    const cpIdx = gs.currentPlayerIndex ?? 0;
-    const ccpId = gs.currentCampaignPlayerId ?? null;
-    const isCampaign = gs.gameMode === 'campaign';
-    const turnPlayer = isCampaign
-      ? (ccpId ? allPlayers.find(p => p.id === ccpId) || null : null)
-      : (allPlayers[cpIdx] || null);
-    const myTurn = !!(turnPlayer && (
-      turnPlayer.uid === playerData?.uid ||
-      (playerData?.id && String(turnPlayer.id) === String(playerData.id))
-    ));
-    if (myTurn && !prevIsMyTurn.current) {
-      setTurnFlash(true);
-      const t = setTimeout(() => setTurnFlash(false), 800);
-      prevIsMyTurn.current = true;
-      return () => clearTimeout(t);
-    }
-    if (!myTurn) prevIsMyTurn.current = false;
-  }, [gameState, playerData?.uid, playerData?.id]);
+    setTurnFlash(!!flashMyTurn);
+    if (!flashMyTurn) return;
+    const timer = setTimeout(() => setTurnFlash(false), 800);
+    return () => clearTimeout(timer);
+  }, [flashMyTurn]);
 
   if (!gameState) {
     return (
@@ -248,8 +190,6 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
   const vpStats      = gameState.vpStats     || {};
   const currentRound = gameState.currentRound || 1;
   const combatLog    = gameState.combatLog   || [];
-  const vpCeremonyActive   = gameState.vpCeremonyActive   || false;
-  vpCeremonyRef.current    = vpCeremonyActive;
   const vpCeremonyFinished = gameState.vpCeremonyFinished || false;
   const vpCeremonySession  = gameState.vpCeremonySession  || '';
   const vpAwardShowcase    = gameState.vpAwardShowcase    || null;
@@ -258,7 +198,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
   const lastSessionIdx = combatLog.findIndex(e => e.message?.includes('New session started'));
   const currentSessionLog = lastSessionIdx === -1 ? combatLog : combatLog.slice(0, lastSessionIdx);
   const combatEntries  = currentSessionLog.filter(e => e.category === 'combat').slice(0, 20);
-  const latestCombatId = combatEntries[0]?.id || null;
+
 
   // Find this player's own entry by uid (must be before turn derivation)
   // Use id as fallback for mid-session joiners whose uid may not have synced yet
@@ -274,7 +214,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
   const isCampaignMode          = gameState.gameMode === 'campaign';
 
   const activeTurnPlayer = isCampaignMode
-    ? (currentCampaignPlayerId ? players.find(p => p.id === currentCampaignPlayerId) || null : null)
+    ? (currentCampaignPlayerId != null ? players.find(p => String(p.id) === String(currentCampaignPlayerId)) || null : null)
     : (players[currentPlayerIndex] || null);
 
   const isMyTurn = !!(activeTurnPlayer && (
@@ -298,11 +238,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
 
   // ── VP Ceremony Screen — takes over when GM begins awards ─────────────────
   if (vpCeremonyActive && !ceremonyDismissed) {
-    const getTotalVP = (p) => {
-      const s = vpStats[p.id] || {};
-      return (s.sessionAwards || []).reduce((t, a) => t + (a.pts || 0), 0)
-           + (s.manualAwards  || []).reduce((t, a) => t + (a.points || 0), 0);
-    };
+    const getTotalVP = p => totalVictoryPoints(vpStats[p.id]);
     const ranked    = [...players].sort((a, b) => getTotalVP(b) - getTotalVP(a));
     const rankBadge = ['🥇','🥈','🥉'];
     // Use myPlayer only — no ranked[0] fallback (would show wrong player's data to everyone)
@@ -334,7 +270,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
         if (award.isManual)                          return award.label;
         if (award.categoryId === 'itemsObtained')    return `${award.value} items obtained`;
         if (award.categoryId === 'leastDeaths')      return `only ${award.value} revives used`;
-        if (award.categoryId === 'immortal')         return 'not a single death all session';
+        if (award.categoryId === 'immortal')         return 'used no revives this session';
         if (award.categoryId === 'leastDamageTaken') return `only ${award.value} damage taken`;
         if (award.categoryId === 'finalBossKill')    return 'delivered the killing blow';
         if (award.categoryId === 'firstBlood')       return 'drew first blood this session';
@@ -514,7 +450,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
               if (!window.confirm('Leave this game? The GM will take control of your character.')) return;
               try {
                 await markPlayerLeft(lobbyCode, playerData?.uid, playerData?.playerName || 'Player');
-              } catch {}
+              } catch (err) { console.warn('Could not persist this change:', err); }
               onLeaveGame();
             }}
             style={{ padding: '0.4rem 0.7rem', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.3)', borderRadius: '8px', color: '#fca5a5', cursor: 'pointer', fontFamily: fonts.body, fontWeight: '800', fontSize: '0.65rem', letterSpacing: '0.05em', flexShrink: 0 }}
@@ -565,7 +501,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
                 color: isMyTurn ? pColor : colors.textPrimary,
                 fontWeight: '800', fontSize: '0.82rem',
               }}>
-                {isMyTurn ? "It's your turn!" : (turnPlayer?.playerName || '—')}
+                {isMyTurn ? "It's your turn!" : (turnPlayer?.playerName || (gameState.currentCampaignTurn?.type === 'npc' && npcs.find(n => String(n.id) === String(gameState.currentCampaignTurn.id))?.name) || '—')}
               </span>
             </div>
             {isMyTurn && !isCampaignMode && (
@@ -744,12 +680,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
 
         {activeTab === 'victory' && (() => {
           // ── VP helpers (match DM logic exactly) ──────────────────────
-          const getTotalVP = (playerId) => {
-            const s = vpStats[playerId] || {};
-            const fromSessions = (s.sessionAwards || []).reduce((acc, a) => acc + (a.pts || 0), 0);
-            const fromManual   = (s.manualAwards  || []).reduce((acc, a) => acc + (a.points || 0), 0);
-            return fromSessions + fromManual;
-          };
+          const getTotalVP = playerId => totalVictoryPoints(vpStats[playerId]);
 
           const LIVE_STAT_ROWS = [
             { key: 'npcDamage',     label: '🐉 NPC Damage',       unit: 'hp'      },
@@ -989,7 +920,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
           lobbyCode={lobbyCode}
           myPlayer={gameState?.players?.find(p => p.uid === playerData?.uid) || gameState?.players?.find(p => String(p.id) === String(playerData?.id)) || null}
           allPlayers={gameState?.players || []}
-          onSubmit={() => setPendingChoice(null)}
+          key={pendingChoice.choiceId} onSubmit={finishChoice}
         />
       )}
       {pendingChoice && pendingChoice.type === 'tradeRequest' && (
@@ -998,7 +929,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
           lobbyCode={lobbyCode}
           myPlayer={gameState?.players?.find(p => p.uid === playerData?.uid) || gameState?.players?.find(p => String(p.id) === String(playerData?.id)) || null}
           allPlayers={gameState?.players || []}
-          onSubmit={() => setPendingChoice(null)}
+          key={pendingChoice.choiceId} onSubmit={finishChoice}
         />
       )}
       {pendingChoice && pendingChoice.type === 'tradeReview' && (
@@ -1007,7 +938,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
           lobbyCode={lobbyCode}
           myPlayer={gameState?.players?.find(p => p.uid === playerData?.uid) || gameState?.players?.find(p => String(p.id) === String(playerData?.id)) || null}
           allPlayers={gameState?.players || []}
-          onSubmit={() => setPendingChoice(null)}
+          key={pendingChoice.choiceId} onSubmit={finishChoice}
         />
       )}
       {pendingChoice && pendingChoice.type === 'giftNotice' && (
@@ -1016,13 +947,13 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
           lobbyCode={lobbyCode}
           myPlayer={gameState?.players?.find(p => p.uid === playerData?.uid) || gameState?.players?.find(p => String(p.id) === String(playerData?.id)) || null}
           allPlayers={gameState?.players || []}
-          onSubmit={() => setPendingChoice(null)}
+          key={pendingChoice.choiceId} onSubmit={finishChoice}
         />
       )}
       {pendingChoice && pendingChoice.type === 'tradeResult' && (
         <TradeResultScreen
           choice={pendingChoice}
-          onSubmit={() => setPendingChoice(null)}
+          key={pendingChoice.choiceId} onSubmit={finishChoice}
         />
       )}
       {pendingChoice && pendingChoice.type === 'guyTargetPick' && (
@@ -1032,7 +963,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
           myPlayer={gameState?.players?.find(p => p.uid === playerData?.uid) || gameState?.players?.find(p => String(p.id) === String(playerData?.id)) || null}
           allPlayers={gameState?.players || []}
           npcs={(gameState?.npcs || []).filter(n => n.active && !n.isDead)}
-          onSubmit={() => setPendingChoice(null)}
+          key={pendingChoice.choiceId} onSubmit={finishChoice}
         />
       )}
       {pendingChoice && pendingChoice.type === 'guyItemPick' && (
@@ -1041,7 +972,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
           lobbyCode={lobbyCode}
           myPlayer={gameState?.players?.find(p => p.uid === playerData?.uid) || gameState?.players?.find(p => String(p.id) === String(playerData?.id)) || null}
           allPlayers={gameState?.players || []}
-          onSubmit={() => setPendingChoice(null)}
+          key={pendingChoice.choiceId} onSubmit={finishChoice}
         />
       )}
       {pendingChoice && !['passChoice','guyItemPick','guyTargetPick','tradeRequest','tradeReview','tradeResult','giftNotice'].includes(pendingChoice.type) && (
@@ -1051,7 +982,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
           myPlayer={gameState?.players?.find(p => p.uid === playerData?.uid) || gameState?.players?.find(p => String(p.id) === String(playerData?.id)) || null}
           allPlayers={gameState?.players || []}
           npcs={(gameState?.npcs || []).filter(n => n.active && !n.isDead)}
-          onSubmit={() => setPendingChoice(null)}
+          key={pendingChoice.choiceId} onSubmit={finishChoice}
         />
       )}
 
@@ -1071,7 +1002,7 @@ const PlayerGameView = ({ lobbyCode, playerData, onLeaveGame = null }) => {
               <div style={{ color: colors.amber, fontWeight: '800', fontSize: '0.95rem' }}>"{destroyNotice.destroyedItemName}"</div>
             </div>
             <button
-              onClick={() => setDestroyNotice(null)}
+              onClick={finishChoice}
               style={{ width: '100%', padding: '0.75rem', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.35)', borderRadius: '10px', color: '#fca5a5', cursor: 'pointer', fontFamily: fonts.body, fontWeight: '800', fontSize: '0.88rem' }}
             >Acknowledge</button>
           </div>

@@ -1,7 +1,8 @@
 import React from 'react';
-import { colors, surfaces, fonts, btn, tierColors } from '../theme';
+import { unitIsFull, usesItemSlot } from './lootUtils';
+import { colors, surfaces, fonts } from '../theme';
 
-const PvPDeathModal = ({ unitLabel, playerName, items, playerId, victimUnitType, attackerPlayer, attackerUnitType, onConfirm, onClose }) => {
+const PvPDeathModal = ({ unitLabel, playerName, items, attackerPlayer, attackerUnitType, onConfirm }) => {
   // selections[itemId] = null | 'drop' | { unitType, droppedItemId }
   const [selections,   setSelections]   = React.useState(() => Object.fromEntries(items.map(it => [it.id, null])));
   const [expandedItem, setExpandedItem] = React.useState(null); // item.id whose unit picker is open
@@ -29,26 +30,22 @@ const PvPDeathModal = ({ unitLabel, playerName, items, playerId, victimUnitType,
     return units;
   };
 
-  // Count pending "take" assignments for slot tracking
-  const pendingTakeByUnit = (excludeItemId) => {
-    const counts = {};
-    items.forEach(it => {
-      if (it.id === excludeItemId) return;
-      const sel = selections[it.id];
-      if (sel && sel !== 'drop') counts[sel.unitType] = (counts[sel.unitType] || 0) + 1;
-    });
-    return counts;
-  };
-
-  const assignTake = (item, unitType) => {
-    const pending = pendingTakeByUnit(item.id);
-    const slots = attackerPlayer ? getSlotCount(attackerPlayer, unitType) : 1;
-    const held  = attackerPlayer ? getHeldCount(attackerPlayer, unitType) : 0;
-    const isFull = !item.isQuestItem && (held + (pending[unitType] || 0) >= slots);
-    const swapItem = isFull ? (attackerPlayer?.inventory || []).find(it => it.heldBy === unitType && !it.isQuestItem) : null;
-    setSelections(p => ({ ...p, [item.id]: { unitType, droppedItemId: swapItem?.id || null } }));
-    setExpandedItem(null);
-  };
+  function assignment(item, unitType) {
+    const usedSwaps = new Set();
+    const received = [];
+    for (const other of items) {
+      const choice = selections[other.id];
+      if (other.id === item.id || choice?.unitType !== unitType) continue;
+      usedSwaps.add(choice.droppedItemId);
+      received.push({ ...other, heldBy: unitType });
+    }
+    const remaining = (attackerPlayer.inventory || []).filter(it => !usedSwaps.has(it.id));
+    const projected = { ...attackerPlayer, inventory: [...remaining, ...received] };
+    if (!usesItemSlot(item) || !unitIsFull(projected, unitType)) return { unitType };
+    const swap = remaining.find(it => it.heldBy === unitType && usesItemSlot(it) &&
+      !unitIsFull({ ...projected, inventory: projected.inventory.filter(i => i.id !== it.id) }, unitType));
+    return swap ? { unitType, droppedItemId: swap.id, swap } : null;
+  }
 
   const hpBar = (hp, maxHp, isDead) => (
     <div style={{ width: '48px', height: '4px', background: 'rgba(0,0,0,0.5)', borderRadius: '2px', overflow: 'hidden', flexShrink: 0 }}>
@@ -118,16 +115,17 @@ const PvPDeathModal = ({ unitLabel, playerName, items, playerId, victimUnitType,
                 <div style={{ background: 'rgba(0,0,0,0.4)', border: `1px solid ${colors.goldBorder}`, borderTop: 'none', borderRadius: '0 0 8px 8px', padding: '0.65rem' }}>
                   <div style={{ color: colors.textMuted, fontSize: '0.6rem', fontWeight: '800', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: '0.4rem' }}>Assign to {attackerPlayer.playerName}'s unit:</div>
                   {units.map(u => {
-                    const pending = pendingTakeByUnit(item.id);
-                    const slots = getSlotCount(attackerPlayer, u.unitType);
-                    const held  = getHeldCount(attackerPlayer, u.unitType);
-                    const full  = !item.isQuestItem && (held + (pending[u.unitType] || 0) >= slots);
-                    const disabled = u.isDead;
-                    const isSwap = full && !disabled;
-                    const swapItem = isSwap ? (attackerPlayer.inventory || []).find(it => it.heldBy === u.unitType && !it.isQuestItem) : null;
+                    const choice = assignment(item, u.unitType);
+                    const disabled = u.isDead || !choice;
+                    const swapItem = choice?.swap;
+                    const isSwap = !!swapItem;
                     return (
                       <div key={u.unitType}>
-                        <div onClick={() => !disabled && assignTake(item, u.unitType)} style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', padding: '0.45rem 0.7rem', marginBottom: swapItem ? 0 : '0.25rem', background: disabled ? 'rgba(0,0,0,0.15)' : isSwap ? 'rgba(249,115,22,0.06)' : 'rgba(0,0,0,0.35)', border: `1px solid ${disabled ? colors.textDisabled : isSwap ? 'rgba(249,115,22,0.35)' : colors.goldBorder}`, borderRadius: swapItem ? '6px 6px 0 0' : '6px', cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.45 : 1 }}>
+                        <div onClick={() => {
+                          if (disabled) return;
+                          setSelections(prev => ({ ...prev, [item.id]: choice }));
+                          setExpandedItem(null);
+                        }} style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', padding: '0.45rem 0.7rem', marginBottom: swapItem ? 0 : '0.25rem', background: disabled ? 'rgba(0,0,0,0.15)' : isSwap ? 'rgba(249,115,22,0.06)' : 'rgba(0,0,0,0.35)', border: `1px solid ${disabled ? colors.textDisabled : isSwap ? 'rgba(249,115,22,0.35)' : colors.goldBorder}`, borderRadius: swapItem ? '6px 6px 0 0' : '6px', cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.45 : 1 }}>
                           <span style={{ color: disabled ? colors.textFaint : isSwap ? '#f97316' : colors.textSecondary, fontWeight: '800', fontSize: '0.8rem', flex: 1 }}>{u.label}</span>
                           {hpBar(u.hp, u.maxHp, u.isDead)}
                           {isSwap && <span style={{ color: '#f97316', fontSize: '0.58rem', fontWeight: '800' }}>↕ SWAP</span>}
@@ -163,7 +161,7 @@ const PvPDeathModal = ({ unitLabel, playerName, items, playerId, victimUnitType,
         {/* Actions */}
         <div style={{ display: 'flex', gap: '0.6rem', marginTop: '0.75rem' }}>
           <button disabled={!allDecided} onClick={() => onConfirm(takenItems.map(it => ({ ...it, unitType: selections[it.id]?.unitType, droppedItemId: selections[it.id]?.droppedItemId || null })), droppedItems)} style={{ flex: 2, padding: '0.75rem', background: allDecided ? 'linear-gradient(135deg,#059669,#047857)' : 'rgba(0,0,0,0.3)', border: `1px solid ${allDecided ? '#10b981' : 'rgba(255,255,255,0.06)'}`, color: allDecided ? '#d1fae5' : colors.textDisabled, borderRadius: '8px', cursor: allDecided ? 'pointer' : 'not-allowed', fontFamily: fonts.body, fontWeight: '800', fontSize: '0.9rem', transition: 'all 0.15s' }}>✓ Confirm</button>
-          <button onClick={onClose} style={{ flex: 1, padding: '0.75rem', background: colors.redSubtle, border: `1px solid ${colors.redBorder}`, color: '#fca5a5', borderRadius: '8px', cursor: 'pointer', fontFamily: fonts.body, fontWeight: '800', fontSize: '0.9rem' }}>✕ Cancel</button>
+          <button onClick={() => onConfirm([], items)} style={{ flex: 1, padding: '0.75rem', background: colors.redSubtle, border: `1px solid ${colors.redBorder}`, color: '#fca5a5', borderRadius: '8px', cursor: 'pointer', fontFamily: fonts.body, fontWeight: '800', fontSize: '0.9rem' }}>Drop all on map</button>
         </div>
       </div>
     </div>
